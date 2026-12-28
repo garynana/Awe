@@ -7,10 +7,12 @@ struct SettingsScreen: View {
     @Environment(Router.self) private var router
     @State private var wifi = QualityPreference[cellular: false]
     @State private var cellular = QualityPreference[cellular: true]
+    @State private var source = FeedSource.current
     @State private var cache: Int?
     @AppStorage(Appearance.key) private var appearance = 0
     @AppStorage(PlaybackSettings.immersiveKey) private var immersive = true
-    @AppStorage(PlaybackSettings.autoNextKey) private var autoNext = true
+    // 默认开；旧版 fork 的开关值由 AutoPlay.on 带过来
+    @AppStorage("play.autonext") private var autoNext = AutoPlay.on
 
     var body: some View {
         Form {
@@ -26,7 +28,21 @@ struct SettingsScreen: View {
                 } header: {
                     Text("播放")
                 } footer: {
-                    Text("沉浸模式：双指放大后隐藏全部界面与状态栏，双指点按退出。自动连播：视频播完自动翻到下一条。")
+                    Text("沉浸模式：双指放大后隐藏全部界面与状态栏，双指点按退出。自动连播：视频播完自动翻到下一条，沉浸时也连播。")
+                }
+                Section {
+                    Picker("推荐来源", selection: $source) {
+                        Text("App").tag(FeedSource.app)
+                        Text("Web").tag(FeedSource.web)
+                    }
+                    .onChange(of: source) { _, s in
+                        FeedSource.current = s
+                        Resume.clear()
+                        // 正在看的这条照常放，后面的换掉
+                        Task { await router.recommended.renew() }
+                    }
+                } footer: {
+                    Text("App 以竖屏短视频为主，不按账号推荐。\nWeb 登录后按账号推荐，横屏长视频较多。")
                 }
                 Section("清晰度") {
                     picker("Wi-Fi", $wifi) { QualityPreference[cellular: false] = $0 }
