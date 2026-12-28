@@ -162,8 +162,6 @@ final class FeedCell: UICollectionViewCell {
     var onSpread: (() -> Void)?
     /// 停在放大的样子了，或者回到原样了
     var onZoom: ((Bool) -> Void)?
-    /// 清屏里往里捏，退出清屏
-    var onExitClean: (() -> Void)?
     /// 顶部频道栏占的高度，弹幕往下让开
     var topGap: CGFloat = 0 { didSet { if topGap != oldValue { setNeedsLayout() } } }
     private let pinch = UIPinchGestureRecognizer(), drag = UIPanGestureRecognizer()
