@@ -46,7 +46,7 @@ struct CornerButtons: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            } }
+            }
         }
         .font(.system(size: 18, weight: .medium)).foregroundStyle(.white)
         .animation(.smooth(duration: 0.2), value: isOpen)
