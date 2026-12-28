@@ -34,6 +34,9 @@ final class FeedCell: UICollectionViewCell {
 
     var onTap: ((CGPoint) -> Void)?
     var onDoubleTap: ((CGPoint) -> Void)?
+    /// 沉浸中双指点按或捏回：退出清屏
+    var onExitClean: (() -> Void)?
+    var isImmersive = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -60,12 +63,16 @@ final class FeedCell: UICollectionViewCell {
         drag.addTarget(self, action: #selector(dragged))
         drag.isEnabled = false
         for g in [pinch, drag] { g.delegate = self }
-        [double, single, poke, pinch, drag].forEach(contentView.addGestureRecognizer)
+        let twoTap = UITapGestureRecognizer(target: self, action: #selector(twoTapped))
+        twoTap.numberOfTouchesRequired = 2
+        [double, single, poke, pinch, drag, twoTap].forEach(contentView.addGestureRecognizer)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) { if closesOnTap || !poke.isBusy { onTap?(g.location(in: self)) } }
+
+    @objc private func twoTapped() { if isClean { onExitClean?() } }
 
     func configure(_ p: Post) {
         guard post?.id != p.id else { return }
@@ -183,7 +190,8 @@ final class FeedCell: UICollectionViewCell {
             shift = CGPoint(x: now.x - mid.x - (from.at.x - mid.x - from.shift.x) * k, y: now.y - mid.y - (from.at.y - mid.y - from.shift.y) * k)
             zoomer.transform = CGAffineTransform(translationX: shift.x, y: shift.y).scaledBy(x: scale, y: scale)
         case .ended, .cancelled, .failed:
-            if stays, scale > 1.1 { rest(); drag.isEnabled = true; Self.land.impactOccurred(); onZoom?(true) } else { unzoom() }
+            if isClean, isImmersive, scale < 0.9 { unzoom(); onExitClean?() }
+            else if stays, scale > 1.1 { rest(); drag.isEnabled = true; Self.land.impactOccurred(); onZoom?(true) } else { unzoom() }
         default: break
         }
     }
@@ -288,6 +296,6 @@ final class FeedCell: UICollectionViewCell {
 extension FeedCell: UIGestureRecognizerDelegate {
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
         // 往里捏是系统的「缩回首页」，不抢
-        (g as? UIPinchGestureRecognizer).map { $0.scale > 1 || drag.isEnabled } ?? true
+        (g as? UIPinchGestureRecognizer).map { $0.scale > 1 || drag.isEnabled || (isClean && isImmersive) } ?? true
     }
 }
