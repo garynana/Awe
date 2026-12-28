@@ -11,12 +11,14 @@ struct GlassBar: View {
         let exit: () -> Void
         let restore: () -> Void
         /// 宽度写死，拖进度、按倍速时换了字也不跳
-        func width(_ post: Post) -> CGFloat { isZoomed ? 96 : post.live != nil ? 44 : post.isGallery ? 132 : 256 }
+        func width(_ post: Post) -> CGFloat { isZoomed ? 96 : post.live != nil ? 44 : post.isGallery ? 132 : 220 }
     }
     let post: Post
     let model: FeedModel
     /// 面板停在旁边时，作者和文案都在面板里，这里只留时间
     var isCompact = false
+    /// 主界面才在条上放消息键（别处点进来没有）
+    var isMain = false
     var clean: Clean?
     /// 外面已经有玻璃了（宽屏上和面板共用一块），自己就不再垫
     var hasGlass = true
@@ -53,8 +55,8 @@ struct GlassBar: View {
                 ScrubTime(clock: model.pool.clock, time: nil)
                     .transition(.blurReplace)
             } else {
-                HStack(spacing: 11) {
-                    Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: 36) }
+                HStack(spacing: 8) {
+                    Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: 32) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(post.author.name)的主页")
                     VStack(alignment: .leading, spacing: 1) {
@@ -79,11 +81,11 @@ struct GlassBar: View {
                     if post.live == nil {
                         Button { if r.pokeLike(post, client: client, router: router) { burst(CGPoint(x: heart.midX, y: heart.minY - 14)) } } label: {
                             Image(systemName: r.isLiked ? "heart.fill" : "heart")
-                                .font(.system(size: 22, weight: .medium))
+                                .font(.system(size: 20, weight: .medium))
                                 .foregroundStyle(r.isLiked ? Color.brand : .white)
                                 .contentTransition(.symbolEffect(.replace))
                                 .symbolEffect(.bounce, options: .speed(1.6), value: r.pokes)
-                                .frame(width: 48, height: 48)
+                                .frame(width: 40, height: 44)
                                 .contentShape(.circle)
                         }
                         .buttonStyle(.plain)
@@ -92,6 +94,10 @@ struct GlassBar: View {
                         .accessibilityValue(r.likes.short)
                         .accessibilityAddTraits(r.isLiked ? .isSelected : [])
                     }
+                    if isMain {
+                        barKey("bubble", "消息", badge: router.allUnread) { router.open(.messages) }
+                    }
+                    barKey("gearshape", "设置") { router.open(.settings) }
                 }
                 .id(post.id)
                 .transition(.blurReplace)
@@ -115,6 +121,24 @@ struct GlassBar: View {
         .sensoryFeedback(.selection, trigger: scrub == nil)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "打开详情", open)
+    }
+
+    /// 条右边的图标键：消息、设置。角标只叠在图标上，不撑宽
+    private func barKey(_ symbol: String, _ title: String, badge: Int = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 19, weight: .medium))
+                .overlay(alignment: .topTrailing) {
+                    if badge > 0 {
+                        Text(badge > 99 ? "99+" : "\(badge)").font(.system(size: 9, weight: .semibold)).monospacedDigit().foregroundStyle(.white)
+                            .padding(.horizontal, 3).frame(minWidth: 14, minHeight: 14).background(Color.brand, in: .capsule).fixedSize().offset(x: 10, y: -8)
+                    }
+                }
+                .frame(width: 36, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(badge > 0 ? "\(badge) 条未读" : "")
     }
 
     @ViewBuilder private func cleanKeys(_ clean: Clean) -> some View {
