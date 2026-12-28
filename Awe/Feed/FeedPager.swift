@@ -12,6 +12,8 @@ struct FeedPager: UIViewControllerRepresentable {
     var scene = ScenePhase.active
     /// 清屏：双指放大能停住，回桌面变成小窗
     var isClean = false
+    /// 沉浸：界面全隐藏，双指点按或捏回退出
+    var isImmersive = false
     var canZoom = true
     var safe: UIEdgeInsets
     /// 右边属于系统栏的宽度，safe.right 里可能还含旁边的面板
@@ -26,6 +28,7 @@ struct FeedPager: UIViewControllerRepresentable {
     var onTap: (Post, CGPoint) -> Bool
     var onSpread: () -> Void = {}
     var onZoom: (Bool) -> Void = { _ in }
+    var onExitClean: () -> Void = {}
 
     func makeUIViewController(context: Context) -> FeedPagerController { FeedPagerController(model: model, isFront: isFront, scene: scene) }
 
@@ -34,6 +37,8 @@ struct FeedPager: UIViewControllerRepresentable {
         vc.onTap = onTap
         vc.onSpread = onSpread
         vc.onZoom = onZoom
+        vc.onExitClean = onExitClean
+        vc.isImmersive = isImmersive
         vc.canZoom = canZoom
         vc.isClean = isClean
         vc.follow(isFront: isFront, scene: scene)
@@ -64,6 +69,10 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
 
     var onSpread: (() -> Void)?
     var onZoom: ((Bool) -> Void)?
+    var onExitClean: (() -> Void)?
+    var isImmersive = false {
+        didSet { if isImmersive != oldValue { eachCell { $0.isImmersive = isImmersive } } }
+    }
     var scrolls = true { didSet { if scrolls != oldValue { collection?.isScrollEnabled = scrolls && !isZooming } } }
     /// 正撑着，或者停在放大的样子，这时不翻页
     private var isZooming = false { didSet { collection?.isScrollEnabled = scrolls && !isZooming } }
@@ -170,6 +179,8 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
             }
             cell.onDoubleTap = { [weak self] in self?.onDoubleTap?(post, $0) }
             cell.isClean = self.isClean
+            cell.isImmersive = self.isImmersive
+            cell.onExitClean = { [weak self] in self?.onExitClean?() }
             cell.canZoom = self.canZoom
             cell.onSpread = { [weak self] in self?.isZooming = true; self?.onSpread?() }
             cell.onZoom = { [weak self] on in self?.isZooming = on; self?.onZoom?(on) }
