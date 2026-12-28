@@ -114,7 +114,7 @@ final class Listener: Hashable {
         events.forEach(NotificationCenter.default.removeObserver)
         events = []
         center.unbind()
-        model.restoreFinishHandler()
+        pool.onFinish = nil
         // 盖着它的视频页自己会接着管；没有的话就停
         if !model.isShown { pool.setSuspended(true) }
         pool.listens = false
