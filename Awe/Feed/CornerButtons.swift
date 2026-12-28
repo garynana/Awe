@@ -9,6 +9,8 @@ struct CornerButtons: View {
     let title: String
     let symbol: String
     var badge = 0
+    /// 主界面消息挪到玻璃条上，这里只剩工具一颗
+    var showsSecond = true
     /// 评论盖着、正在写弹幕的时候藏起来，也不收手指
     var isShown = true
     let action: () -> Void
@@ -16,13 +18,14 @@ struct CornerButtons: View {
     @State private var frame = CGRect.zero
 
     static let size = CGSize(width: 50, height: 104)
+    private var height: CGFloat { showsSecond ? Self.size.height : 52 }
 
     var body: some View {
         VStack(spacing: 0) {
             Image(systemName: isOpen ? "xmark" : "slider.horizontal.3")
                 .contentTransition(.symbolEffect(.replace))
                 .overlay(alignment: .topTrailing) { if !isOpen, Updater.shared.hasNews { NewsDot().offset(x: 3, y: -4) } }
-                .frame(width: Self.size.width, height: Self.size.height / 2).contentShape(.rect)
+                .frame(width: Self.size.width, height: height / (showsSecond ? 2 : 1)).contentShape(.rect)
                 // 手指由 BarPress 接，和侧栏里那颗一样：点一下展开，按住往上滑松手选中
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("watch")) } action: { frame = $0; register() }
                 // 从别的页面回来时位置没变，上面那句不会再来，要自己重新登记
@@ -31,7 +34,7 @@ struct CornerButtons: View {
                 .onChange(of: isShown) { register() }
                 .accessibilityElement().accessibilityAddTraits(.isButton)
                 .accessibilityLabel(isOpen ? "收起工具" : "工具").accessibilityAction { press.tap() }
-            Button(action: action) {
+            if showsSecond { Button(action: action) {
                 Image(systemName: symbol)
                     .overlay(alignment: .topTrailing) {
                         if badge > 0 {
@@ -43,6 +46,7 @@ struct CornerButtons: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
+            } }
         }
         .font(.system(size: 18, weight: .medium)).foregroundStyle(.white)
         .animation(.smooth(duration: 0.2), value: isOpen)
