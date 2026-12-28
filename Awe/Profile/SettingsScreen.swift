@@ -9,6 +9,8 @@ struct SettingsScreen: View {
     @State private var cellular = QualityPreference[cellular: true]
     @State private var cache: Int?
     @AppStorage(Appearance.key) private var appearance = 0
+    @AppStorage(PlaybackSettings.immersiveKey) private var immersive = true
+    @AppStorage(PlaybackSettings.autoNextKey) private var autoNext = true
 
     var body: some View {
         Form {
@@ -17,6 +19,14 @@ struct SettingsScreen: View {
                     Picker("外观", selection: $appearance) { ForEach(Appearance.allCases, id: \.rawValue) { Text($0.title).tag($0.rawValue) } }
                     NavigationLink("频道") { StreamSettings().page(.grouped) }
                     Toggle("隐藏消息未读角标", isOn: Bindable(router).hidesBadge).tint(.green)
+                }
+                Section {
+                    Toggle("沉浸模式", isOn: $immersive).tint(.green)
+                    Toggle("自动连播", isOn: $autoNext).tint(.green)
+                } header: {
+                    Text("播放")
+                } footer: {
+                    Text("沉浸模式：双指放大后隐藏全部界面与状态栏，双指点按退出。自动连播：视频播完自动翻到下一条。")
                 }
                 Section("清晰度") {
                     picker("Wi-Fi", $wifi) { QualityPreference[cellular: false] = $0 }
@@ -34,7 +44,7 @@ struct SettingsScreen: View {
                     .disabled((cache ?? 0) == 0)
                 }
                 Section {
-                    Link(destination: URL(string: "https://github.com/huami1314/Awe/issues")!) {
+                    Link(destination: URL(string: "https://github.com/inecekk/Awe/issues")!) {
                         HStack { Text("反馈"); Spacer(); Image(systemName: "arrow.up.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary) }
                     }
                     .foregroundStyle(.primary).accessibilityHint("在 GitHub 上打开")
