@@ -49,6 +49,24 @@ final class FeedModel: Hashable {
         self.hasMore = hasMore
         index = start
         phase = posts.isEmpty ? .loading : .ready
+        restoreFinishHandler()
+    }
+
+    /// 自动连播接管播完事件。听抖音占用 onFinish 期间归它，退出时调用这里恢复
+    func restoreFinishHandler() {
+        pool.onFinish = { [weak self] in self?.finished() ?? false }
+    }
+
+    /// 播完一遍：开了自动连播就翻下一条，返回 true 表示已处理、不循环
+    private func finished() -> Bool {
+        guard PlaybackSettings.autoNext, isShown, let post = current, post.live == nil, !post.isGallery, let step = onStep else { return false }
+        if index + 1 < posts.count { step(1); return true }
+        guard hasMore else { return false }
+        Task {
+            await loadMore()
+            if index + 1 < posts.count { onStep?(1) } else { pool.scrub(to: 0, final: true); pool.resume() }
+        }
+        return true
     }
 
     static func recommended(_ client: AweClient) -> FeedModel {
