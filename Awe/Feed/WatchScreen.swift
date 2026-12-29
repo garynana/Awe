@@ -169,7 +169,7 @@ struct WatchScreen: View {
                         .transition(.opacity)
                 }
                 // 玻璃条被面板盖住的时候，倍速提示浮在画面上
-                if let b = model.pool.boost, below > 40 || docks {
+                if let b = model.pool.boost, model.current?.live == nil, below > 40 || docks {
                     SpeedLabel(speed: b, locks: locksSpeed).padding(.horizontal, 18).frame(height: 44).glassEffect(.regular, in: .capsule)
                         .padding(.top, safe.top + 12).padding(.trailing, safe.trailing)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -488,7 +488,13 @@ struct WatchScreen: View {
 
     private func opened(_ post: Post) {
         isClosing = false
-        if let room = post.live { router.open(.live(room, "panel", glass)) } else { withAnimation(.smooth(duration: 0.4)) { showsPanel = true } }
+        if let room = post.live { openLive(room) } else { withAnimation(.smooth(duration: 0.4)) { showsPanel = true } }
+    }
+
+    /// 从视频流里的直播卡片进直播间：预览流直接交接过去，画面不重拉
+    private func openLive(_ room: LiveRoom) {
+        LivePreviewHandoff.shared.prepare(room: room, pool: model.pool)
+        router.open(.live(room, "panel", glass))
     }
 
     /// 面板收起来，玻璃条变成输入框
@@ -505,7 +511,7 @@ struct WatchScreen: View {
         if isClean { return false }
         if writes { withAnimation(.smooth(duration: 0.3)) { writes = false }; return true }
         if showsPanel { withAnimation(.smooth(duration: 0.4)) { showsPanel = false }; return true }
-        if let room = post.live { router.open(.live(room, "panel", glass)); return true }
+        if let room = post.live { openLive(room); return true }
         if captionHit.contains(point) { withAnimation(.smooth(duration: 0.3)) { readsAll.toggle() }; return true }
         return false
     }

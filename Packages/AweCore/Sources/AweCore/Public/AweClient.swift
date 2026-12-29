@@ -19,6 +19,7 @@ public final class AweClient {
 
     @ObservationIgnored let bridge = DouyinBridge()
     @ObservationIgnored private var lastReported: String?
+    @ObservationIgnored private var resolvedLiveRooms: [String: (room: LiveRoom, at: Date)] = [:]
 
     private init() {
         NotificationCenter.default.addObserver(forName: .aweSessionChanged, object: nil, queue: .main) { [weak self] _ in
@@ -61,6 +62,7 @@ public final class AweClient {
     private func sessionChanged() async {
         DYNativeCookies.invalidate()
         bridge.reload()
+        resolvedLiveRooms.removeAll()
         Resume.clear()
         Inbox.shared.reset()
         me = nil
@@ -355,11 +357,28 @@ public final class AweClient {
     }
 
     /// 关注列表里的房间只有封面没有播放地址，点开时再取
-    public func resolve(_ room: LiveRoom) async throws -> LiveRoom {
+    public func resolve(_ room: LiveRoom, identity: LiveIdentity = .account) async throws -> LiveRoom {
+        // 配置了独立游客身份时，游客直播间按游客数据仓重新解析线路，不复用账号列表里的流地址
+        if identity == .guest, LiveGuest.shared.isConfigured {
+            guard let resolved = await DYLiveGuestRuntime.shared.resolve(webRid: room.webRid) else {
+                throw AweError.failed("无法以游客身份进入直播间")
+            }
+            return resolved
+        }
         guard room.streams.isEmpty else { return room }
+        let key = "\(identity.rawValue)|\(room.id)"
+        if let hit = resolvedLiveRooms[key], Date.now.timeIntervalSince(hit.at) < 120 { return hit.room }
         let r = await bridge.resolveFollowRoom(webRid: room.webRid)
         guard let first = r.items.first else { throw AweError.failed("直播已结束") }
-        return LiveRoom(first)
+        let resolved = LiveRoom(first)
+        resolvedLiveRooms[key] = (resolved, .now)
+        return resolved
+    }
+
+    /// 直播页出现时预热游客直播签名页，缩短点进直播间的时间
+    public func warmUpLiveEntry() {
+        guard LiveGuest.shared.defaultIdentity(session: session) == .guest, LiveGuest.shared.isConfigured else { return }
+        Task { await DYLiveGuestRuntime.shared.warmUp() }
     }
 
     // MARK: 消息

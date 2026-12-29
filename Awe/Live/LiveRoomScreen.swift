@@ -2,6 +2,7 @@
 import AVFoundation
 import AweCore
 import SwiftUI
+import UIKit
 
 /// 上下滑能翻到的那些直播间，从哪面墙进来就是哪面墙的顺序
 @MainActor
@@ -17,12 +18,16 @@ struct LiveRoomScreen: View {
     @State private var isTurning = false
     @State private var writes = false
     @State private var isLoading = false
+    private let initialRoomID: String
+    private let sharedPlayer: LivePlayer?
 
     init(room: LiveRoom) {
         let all = LiveLineup.rooms
         _rooms = State(initialValue: all.contains { $0.id == room.id } ? all : [room])
         _current = State(initialValue: room.id)
         _position = State(initialValue: ScrollPosition(id: room.id))
+        initialRoomID = room.id
+        sharedPlayer = LivePreviewHandoff.shared.player(for: room.id)
     }
 
     var body: some View {
@@ -32,7 +37,9 @@ struct LiveRoomScreen: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(rooms) { r in
-                        LivePage(room: r, isCurrent: r.id == current, box: box, safe: safe, fold: geo.fold, writes: $writes)
+                        LivePage(room: r, isCurrent: r.id == current, box: box, safe: safe, fold: geo.fold, writes: $writes,
+                                 defaultIdentity: LiveGuest.shared.defaultIdentity(session: client.session),
+                                 sharedPlayer: r.id == initialRoomID ? sharedPlayer : nil)
                             .frame(width: box.width, height: box.height)
                             .clipped()
                     }
@@ -58,7 +65,11 @@ struct LiveRoomScreen: View {
         .toolbarVisibility(.hidden, for: .navigationBar)
         .navigationBarBackButtonHidden()
         .statusBarHidden()
-        .task(id: current) { await more() }
+        .task(id: current) {
+            if sharedPlayer == nil { client.warmUpLiveEntry() }
+            await more()
+        }
+        .onDisappear { LivePreviewHandoff.shared.finish() }
     }
 
     private func keyboard(_ e: EdgeInsets) -> EdgeInsets {
@@ -88,18 +99,41 @@ private struct LivePage: View {
     let safe: EdgeInsets
     let fold: Fold?
     @Binding var writes: Bool
+    private let isSharedPlayer: Bool
 
     @Environment(AweClient.self) private var client
     @Environment(Router.self) private var router
     @Environment(\.scenePhase) private var phase
     @AppStorage("live.flying") private var flies = false
-    @State private var player = LivePlayer()
+    @AppStorage("live.background") private var backgroundPlayback = false
+    @State private var player: LivePlayer
     @State private var chat = LiveChat()
     @State private var isClear = false
     @State private var isFollowed: Bool?
     @State private var hearts = Hearts()
     @State private var lastLike = Date.distantPast
     @State private var heartButton = CGRect.zero
+    @State private var identity: LiveIdentity
+    @State private var switching = false
+    @State private var connectToken = 0
+    @State private var activityOwner = UUID()
+    @State private var backgroundPaused = false
+    @State private var interruptedPlayback = false
+    private enum Background { case audioOnly, disconnected }
+    @State private var background: Background?
+    @State private var uiShown = false
+
+    init(room: LiveRoom, isCurrent: Bool, box: CGSize, safe: EdgeInsets, fold: Fold?, writes: Binding<Bool>, defaultIdentity: LiveIdentity, sharedPlayer: LivePlayer?) {
+        self.room = room
+        self.isCurrent = isCurrent
+        self.box = box
+        self.safe = safe
+        self.fold = fold
+        self.isSharedPlayer = sharedPlayer != nil
+        self._writes = writes
+        self._identity = State(initialValue: defaultIdentity)
+        self._player = State(initialValue: sharedPlayer ?? LivePlayer())
+    }
 
     /// 画面和各块内容放哪儿
     private struct Plan {
@@ -170,44 +204,115 @@ private struct LivePage: View {
             HeartLayer(hearts: hearts)
             if !isClear {
                 Group {
-                    header.frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
+                    header(width: p.top.width).frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
                     talk(p).frame(width: p.talk.width, height: p.talk.height, alignment: .bottomLeading).offset(x: p.talk.minX, y: p.talk.minY)
                     if p.splitsActions {
                         actions.frame(width: p.edge, height: p.talk.maxY, alignment: .bottomTrailing).allowsHitTesting(!writes).opacity(writes ? 0 : 1)
                     }
                 }
+                .opacity(uiShown ? 1 : 0)
                 .transition(.opacity)
             }
         }
         .frame(width: box.width, height: box.height, alignment: .topLeading)
         .coordinateSpace(.named("live"))
         .animation(.smooth(duration: 0.3), value: player.size)
+        .onAppear {
+            guard !uiShown else { return }
+            withAnimation(.easeOut(duration: 0.26)) { uiShown = true }
+        }
         // 连着翻过去的不连，停下来再开
         .task(id: isCurrent) {
-            guard isCurrent else { player.close(); chat.close(); return }
-            try? await Task.sleep(for: .milliseconds(200))
-            guard !Task.isCancelled else { return }
-            await connect()
+            guard isCurrent else {
+                connectToken += 1
+                player.close(); chat.close(); isFollowed = nil
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled, isCurrent else { return }
+            // 没开后台播放时，退到后台就不在后台偷偷连流
+            if phase == .background, !backgroundPlayback { return }
+            await enter()
         }
-        .task(id: "\(isCurrent)|\(client.session)") {
-            guard isCurrent, client.session == .signedIn else { return }
-            isFollowed = await client.isFollowing(room.owner)
+        .onDisappear { leave() }
+        .onChange(of: client.generation) {
+            guard isCurrent else { return }
+            if identity == .account, client.session != .signedIn {
+                player.close(); chat.close()
+                Task { await enter() }
+            } else {
+                chat.reload()
+                Task { await refreshFollow() }
+            }
         }
-        .onDisappear { player.close(); chat.close() }
-        .onChange(of: client.generation) { if isCurrent { chat.reload() } }
-        // 打开多任务切换器时先停住，回来接着放最新的画面；退到后台就断开，回来重新连
+        // 允许后台播放时，控制中心等短暂失活无需清空视频队列。
         .onChange(of: phase) { old, new in
             guard isCurrent else { return }
             switch new {
-            case .active where hasLeft: hasLeft = false; Task { await connect() }
-            case .active: player.setSuspended(false)
-            case .background: hasLeft = true; player.close(); chat.close()
+            case .active where background == .disconnected:
+                background = nil
+                Task { await connect(identity) }
+            case .active where backgroundPlayback:
+                resumeFromBackgroundIfNeeded()
+                presentBackgroundActivity()
+            case .active:
+                if backgroundPaused || interruptedPlayback {
+                    backgroundPaused = false
+                    interruptedPlayback = false
+                    player.resumeFromBackground()
+                } else {
+                    player.setSuspended(false)
+                }
+            case .background where backgroundPlayback:
+                background = .audioOnly
+                player.enterBackgroundAudio()
+            case .background:
+                background = .disconnected
+                connectToken += 1
+                player.close(); chat.close()
+            case .inactive where backgroundPlayback:
+                if old == .background { resumeFromBackgroundIfNeeded() }
             default: player.setSuspended(true)
             }
         }
+        .onChange(of: chat.hasEnded) { _, ended in
+            if ended { LiveActivityController.shared.end(ifOwner: activityOwner) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
+            handleAudioInterruption(note)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
+            guard isCurrent else { return }
+            guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
+            guard !backgroundPaused else { return }
+            interruptedPlayback = false
+            backgroundPaused = true
+            player.setSuspended(true)
+            if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            guard isCurrent, backgroundPlayback else { return }
+            resumeFromBackgroundIfNeeded()
+        }
     }
 
-    @State private var hasLeft = false
+    /// 返回信息流时把预览交还给原来的播放器，锁屏上点关闭则一起停掉。
+    private func leave(keepPreview: Bool = true) {
+        LiveActivityController.shared.end(ifOwner: activityOwner)
+        connectToken += 1
+        if !isSharedPlayer || !keepPreview { player.close() }
+        chat.close()
+    }
+
+    private func resumeFromBackgroundIfNeeded() {
+        guard background == .audioOnly else { return }
+        background = nil
+        let reactivate = backgroundPaused || interruptedPlayback
+        backgroundPaused = false
+        interruptedPlayback = false
+        player.resumeForeground(reactivateAudio: reactivate)
+        if reactivate { LiveActivityController.shared.update(isPaused: false) }
+    }
 
     /// 单击清屏。双击和狂戳是点赞，由 PokeGesture 管，这里只是等一等别抢
     private var taps: some Gesture {
@@ -217,9 +322,111 @@ private struct LivePage: View {
         })
     }
 
-    private func connect() async {
-        chat.open(room)
-        await player.open(room)
+    private func enter() async {
+        let next = LiveGuest.shared.defaultIdentity(session: client.session)
+        identity = next
+        await connect(next)
+    }
+
+    private func connect(_ next: LiveIdentity) async {
+        connectToken += 1
+        let token = connectToken
+        isFollowed = nil
+        // 弹幕和聊天不挡画面；从预览交接过来的直播流直接继续用
+        let chatTask = Task { await chat.open(room, identity: next) }
+        if !(isSharedPlayer && player.isActive(for: room.id)) {
+            await player.open(room, identity: next)
+        }
+        guard token == connectToken, isCurrent, !Task.isCancelled else {
+            chatTask.cancel()
+            return
+        }
+        if backgroundPlayback {
+            if background == .audioOnly { player.enterBackgroundAudio() }
+            presentBackgroundActivity()
+        }
+        await refreshFollow()
+    }
+
+    private func refreshFollow() async {
+        guard identity == .account, client.session == .signedIn else { isFollowed = nil; return }
+        let value = await client.isFollowing(room.owner)
+        guard identity == .account, client.session == .signedIn else { return }
+        isFollowed = value
+    }
+
+    private func switchIdentity(to target: LiveIdentity) async {
+        guard !switching, target != identity else { return }
+        switching = true
+        defer { switching = false }
+        connectToken += 1
+        let token = connectToken
+        player.close()
+        chat.close()
+        isFollowed = nil
+        if writes { writes = false }
+        identity = target
+        async let stream: Void = player.open(room, identity: target)
+        await chat.open(room, identity: target)
+        await stream
+        guard token == connectToken, isCurrent else { return }
+        if backgroundPlayback { presentBackgroundActivity() }
+        await refreshFollow()
+        if let e = player.error { router.say("切换身份失败：\(e)") }
+    }
+
+    private func toggleIdentity() {
+        guard !switching else { return }
+        guard client.session == .signedIn else { router.showsLogin = true; return }
+        let target: LiveIdentity = identity == .guest ? .account : .guest
+        if target == .guest, !LiveGuest.shared.isConfigured {
+            router.say("请先在设置 → 游客身份中获取游客 ttwid")
+            return
+        }
+        Task { await switchIdentity(to: target) }
+    }
+
+    /// 退到后台继续播放时亮起灵动岛和锁屏卡片
+    private func presentBackgroundActivity() {
+        guard backgroundPlayback, isCurrent, player.error == nil, !chat.hasEnded else { return }
+        LiveActivityController.shared.present(owner: activityOwner, room: room, isPaused: backgroundPaused || interruptedPlayback, onToggle: {
+            if backgroundPaused {
+                backgroundPaused = false
+                interruptedPlayback = false
+                player.resumeFromBackground()
+            } else {
+                backgroundPaused = true
+                player.setSuspended(true)
+            }
+            LiveActivityController.shared.update(isPaused: backgroundPaused)
+        }, onClose: {
+            leave(keepPreview: false)
+            router.back()
+        })
+    }
+
+    /// 电话/其他音频占用时先停住，结束后按系统建议自动恢复
+    private func handleAudioInterruption(_ note: Notification) {
+        guard isCurrent, let info = note.userInfo, let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+        let type = AVAudioSession.InterruptionType(rawValue: raw)
+        if type == .began {
+            guard !backgroundPaused else { return }
+            interruptedPlayback = true
+            player.setSuspended(true)
+            if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
+        } else if type == .ended {
+            let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            guard interruptedPlayback else { return }
+            interruptedPlayback = false
+            if options.contains(.shouldResume) {
+                backgroundPaused = false
+                player.resumeFromBackground()
+                if backgroundPlayback { LiveActivityController.shared.update(isPaused: false) }
+            } else {
+                backgroundPaused = true
+                if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
+            }
+        }
     }
 
     // MARK: 画面
@@ -232,7 +439,12 @@ private struct LivePage: View {
                 ContentUnavailableView("直播已结束", systemImage: "play.slash")
             } else if let e = player.error {
                 ContentUnavailableView { Label("无法播放", systemImage: "play.slash") } description: { Text(e) } actions: {
-                    Button("重试") { Task { await player.open(room) } }.buttonStyle(.glass)
+                    Button("重试") {
+                        Task {
+                            await player.open(room, identity: identity)
+                            if backgroundPlayback { presentBackgroundActivity() }
+                        }
+                    }.buttonStyle(.glass)
                 }
             } else if player.isWaiting { ProgressView().controlSize(.large) }
             if flies, !isClear { FlyingChat(chat: chat, topInset: 64, right: 0) }
@@ -241,81 +453,98 @@ private struct LivePage: View {
 
     // MARK: 顶上：主播和观众
 
-    /// 放不下时先减观众头像，主播名字尽量写全
-    private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            header(faces: 3)
-            header(faces: 1)
-            header(faces: 0)
-        }
-    }
-
-    private func header(faces: Int) -> some View {
-        HStack(spacing: 8) {
-            host
-            Spacer(minLength: 0)
-            audience(faces)
-            Button("关闭", systemImage: "xmark") { router.back() }
-                .labelStyle(.iconOnly).font(.system(size: 15, weight: .semibold)).buttonStyle(.plain)
-                .frame(width: 44, height: 44).contentShape(.circle)
-                .glassEffect(.regular, in: .circle)
+    /// 顶部：主播胶囊在左、身份胶囊居中、人数和关闭在右
+    private func header(width: CGFloat) -> some View {
+        let tight = width < 360
+        let hostLimit = max(74, (width - 72) / 2 - 8)
+        return ZStack {
+            HStack(spacing: 8) {
+                host(tight: tight, limit: hostLimit)
+                Spacer(minLength: 0)
+                audience
+                Button("关闭", systemImage: "xmark") {
+                    leave()
+                    router.back()
+                }
+                    .labelStyle(.iconOnly).font(.system(size: 15, weight: .semibold)).buttonStyle(.plain)
+                    .frame(width: 44, height: 44).contentShape(.circle)
+                    .glassEffect(.regular, in: .circle)
+            }
+            .frame(maxWidth: .infinity)
+            identityPill
         }
         .foregroundStyle(.white)
         .holdsTaps()
     }
 
-    private var host: some View {
-        HStack(spacing: 8) {
+    private func host(tight: Bool, limit: CGFloat) -> some View {
+        let showFollow = identity == .account && isFollowed != true && !client.isMe(room.owner)
+        let fixed: CGFloat = showFollow ? 102 : 54
+        let textWidth = min(tight ? 48 : 60, max(30, limit - fixed))
+        return HStack(spacing: 6) {
             Button { router.open(.author(room.owner)) } label: {
-                HStack(spacing: 8) {
-                    Avatar(url: room.owner.avatar, size: 36)
+                HStack(spacing: 6) {
+                    Avatar(url: room.owner.avatar, size: 34)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(room.owner.name).font(.footnote.weight(.semibold))
-                        if let n = chat.likes {
+                        Text(room.owner.name).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.tail)
+                        if !tight, let n = chat.likes {
                             Text("\(n.short)本场点赞").font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
-                                .contentTransition(.numericText()).animation(.smooth, value: n)
+                                .contentTransition(.numericText()).animation(.smooth, value: n).lineLimit(1)
                         }
                     }
-                    .lineLimit(1)
+                    .frame(maxWidth: textWidth, alignment: .leading)
                 }
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(room.owner.name)的主页")
-            if isFollowed != true, !client.isMe(room.owner) {
+            if showFollow {
                 Button("关注", action: follow)
                     .font(.footnote.weight(.semibold)).buttonStyle(.plain)
-                    .padding(.horizontal, 13).frame(height: 32).background(.brand, in: .capsule)
+                    .padding(.horizontal, 10).frame(height: 30).background(.brand, in: .capsule)
                     .contentShape(.capsule)
                     .transition(.scale(scale: 0.6).combined(with: .opacity))
             }
         }
-        .padding(.leading, 4).padding(.trailing, isFollowed == true ? 16 : 6)
+        .padding(.leading, 4).padding(.trailing, showFollow ? 6 : 10)
         .frame(height: 44)
         .glassEffect(.regular, in: .capsule)
     }
 
-    @ViewBuilder private func audience(_ faces: Int) -> some View {
-        let viewers = chat.viewers.prefix(faces)
+    private var identityPill: some View {
+        Button(action: toggleIdentity) {
+            HStack(spacing: 4) {
+                if switching {
+                    ProgressView().controlSize(.mini).tint(.white)
+                } else {
+                    Image(systemName: identity == .guest ? "eye.slash" : "person.crop.circle")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                Text(identity.title).font(.footnote.weight(.semibold)).lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 10).frame(height: 44)
+            .contentShape(.capsule)
+            .glassEffect(.regular, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .disabled(switching)
+        .fixedSize()
+        .accessibilityLabel(identity == .guest ? "当前游客身份，点击切换为账号" : "当前账号身份，点击切换为游客")
+        .animation(.smooth(duration: 0.2), value: identity)
+    }
+
+    @ViewBuilder private var audience: some View {
         let count = chat.online.map(\.short) ?? room.viewers
         if !count.isEmpty {
-            HStack(spacing: 7) {
-                if !viewers.isEmpty {
-                    HStack(spacing: -9) {
-                        ForEach(Array(viewers.enumerated()), id: \.element) { i, u in Avatar(url: u, size: 28).zIndex(Double(-i)) }
-                    }
-                    .transition(.opacity)
-                }
-                Text(count).font(.footnote.weight(.semibold)).monospacedDigit().lineLimit(1).contentTransition(.numericText())
-            }
-            .padding(.leading, viewers.isEmpty ? 14 : 8).padding(.trailing, 14)
-            .frame(height: 44)
-            .glassEffect(.regular, in: .capsule)
-            .fixedSize()
-            .animation(.smooth(duration: 0.3), value: chat.viewers)
-            .animation(.smooth(duration: 0.3), value: count)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(count)人在线")
+            Text(count).font(.system(size: 14, weight: .semibold)).monospacedDigit().lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .contentTransition(.numericText())
+                .frame(width: 44, height: 44)
+                .glassEffect(.regular, in: .circle)
+                .animation(.smooth(duration: 0.3), value: count)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("\(count)人在线")
         }
     }
 
@@ -365,7 +594,13 @@ private struct LivePage: View {
             Menu("更多", systemImage: "ellipsis") {
                 Button("清屏", systemImage: "rectangle") { withAnimation(.smooth(duration: 0.25)) { isClear = true } }
                 Toggle("飞行弹幕", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: $flies)
-                Button("重新连接", systemImage: "arrow.clockwise") { player.close(); Task { await player.open(room) } }
+                Button("重新连接", systemImage: "arrow.clockwise") {
+                    player.close()
+                    Task {
+                        await player.open(room, identity: identity)
+                        if backgroundPlayback { presentBackgroundActivity() }
+                    }
+                }
             }
             .modifier(Round())
         }
@@ -383,12 +618,22 @@ private struct LivePage: View {
     // MARK: 动作
 
     private func write() {
+        if identity == .guest {
+            if client.session == .signedIn {
+                router.say("当前为游客身份，点击顶部「游客」切换为账号后可发言")
+            } else { router.showsLogin = true }
+            return
+        }
         guard client.session == .signedIn else { router.showsLogin = true; return }
         if case .unavailable(let why) = chat.speaking { router.say(why); return }
         withAnimation(.smooth(duration: 0.3)) { writes = true }
     }
 
     private func follow() {
+        guard identity == .account else {
+            if client.session == .signedIn { router.say("游客身份不可关注") } else { router.showsLogin = true }
+            return
+        }
         guard client.session == .signedIn else { router.showsLogin = true; return }
         withAnimation(.snappy) { isFollowed = true }
         Task { do { try await client.setFollowed(room.owner, true) } catch { withAnimation { isFollowed = false }; router.handle(error) } }
