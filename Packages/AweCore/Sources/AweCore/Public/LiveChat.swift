@@ -47,6 +47,8 @@ public final class LiveChat {
     public private(set) var likes: Int?
     /// 排在最前面的三位观众的头像
     public private(set) var viewers: [URL] = []
+    public enum AudiencePrivacy: Sendable { case host, masked }
+    public private(set) var audiencePrivacy: AudiencePrivacy?
     public private(set) var speaking: Speaking = .loading
     public private(set) var hasEnded = false
     /// 当前房间使用的入房身份
@@ -84,7 +86,7 @@ public final class LiveChat {
         let visit = self.visit
         track = DanmakuTrack(live: room)
         messages = []; list = []; pending = []; stats = .init()
-        passing = nil; online = nil; likes = nil; viewers = []
+        passing = nil; online = nil; likes = nil; viewers = []; audiencePrivacy = nil
         speaking = .loading
         hasEnded = false
         hasRaw = false
@@ -215,6 +217,31 @@ public final class LiveChat {
         guard !lines.isEmpty else { return }
         pending += lines
         deliver()
+    }
+
+    public func audience() async throws -> [Author] {
+        guard let room, let web = page?.web else { throw AweError.failed("正在连接直播间，请稍后重试") }
+        let visit = visit
+        // 从观众主页返回时，房间网页也在重建。等主文档就绪再发起请求。
+        for _ in 0..<40 {
+            if web.url?.lastPathComponent == room.webRid, web.estimatedProgress >= 0.5 { break }
+            try await Task.sleep(for: .milliseconds(125))
+            guard visit == self.visit else { throw CancellationError() }
+        }
+        let arguments = ["roomID": room.id, "webRid": room.webRid, "anchorID": room.owner.uid ?? "", "anchorSec": room.owner.secUid ?? ""]
+        let raw = try await web.callAsyncJavaScript(DYLiveAudience.request, arguments: arguments, contentWorld: .page)
+        try Task.checkCancellation()
+        guard visit == self.visit else { throw CancellationError() }
+        guard let json = raw as? String else { throw AweError.failed("正在连接直播间，请稍后重试") }
+        switch try DYLiveAudience.parse(json) {
+        case .restricted(let reason):
+            audiencePrivacy = reason
+            return []
+        case .visible(let people):
+            audiencePrivacy = nil
+            if viewers.isEmpty { viewers = Array(people.compactMap(\.avatar).prefix(3)) }
+            return people
+        }
     }
 
     // MARK: 发

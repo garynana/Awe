@@ -17,6 +17,7 @@ struct LiveRoomScreen: View {
     /// 手指翻的才算换房间。折叠、转屏时位置也会变，那不算
     @State private var isTurning = false
     @State private var writes = false
+    @State private var lockedRoom: String?
     @State private var isLoading = false
     private let initialRoomID: String
     private let sharedPlayer: LivePlayer?
@@ -37,7 +38,7 @@ struct LiveRoomScreen: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     ForEach(rooms) { r in
-                        LivePage(room: r, isCurrent: r.id == current, box: box, safe: safe, fold: geo.fold, writes: $writes,
+                        LivePage(room: r, isCurrent: r.id == current, box: box, safe: safe, fold: geo.fold, writes: $writes, lockedRoom: $lockedRoom,
                                  defaultIdentity: LiveGuest.shared.defaultIdentity(session: client.session),
                                  sharedPlayer: r.id == initialRoomID ? sharedPlayer : nil)
                             .frame(width: box.width, height: box.height)
@@ -56,7 +57,7 @@ struct LiveRoomScreen: View {
             .onChange(of: position.viewID(type: String.self)) { _, id in if isTurning, let id { current = id } }
             .onChange(of: box) { position.scrollTo(id: current) }
             .scrollIndicators(.hidden)
-            .scrollDisabled(writes)
+            .scrollDisabled(writes || lockedRoom == current)
             .ignoresSafeArea()
         }
         .background(Color(AmbientView.base))
@@ -99,6 +100,7 @@ private struct LivePage: View {
     let safe: EdgeInsets
     let fold: Fold?
     @Binding var writes: Bool
+    @Binding var lockedRoom: String?
     private let isSharedPlayer: Bool
 
     @Environment(AweClient.self) private var client
@@ -108,8 +110,18 @@ private struct LivePage: View {
     @AppStorage("live.background") private var backgroundPlayback = false
     @State private var player: LivePlayer
     @State private var chat = LiveChat()
-    @State private var isClear = false
-    @State private var isFollowed: Bool?
+    @Namespace private var glass
+    @State private var showsAudience = false
+    @State private var audiencePosition = ScrollPosition(idType: String.self)
+    @State private var selectedViewer: Author?
+    @State private var returningToAudience = false
+    private enum Mode { case normal, clear, pip }
+    @State private var mode = Mode.normal
+    @State private var pip = LivePiP()
+    @State private var chatFrame = CGRect.zero
+    @State private var exitOffset: CGFloat = 0
+    private var isClear: Bool { mode != .normal }
+    @State private var followState = LiveFollowState.unknown
     @State private var hearts = Hearts()
     @State private var lastLike = Date.distantPast
     @State private var heartButton = CGRect.zero
@@ -123,7 +135,7 @@ private struct LivePage: View {
     @State private var background: Background?
     @State private var uiShown = false
 
-    init(room: LiveRoom, isCurrent: Bool, box: CGSize, safe: EdgeInsets, fold: Fold?, writes: Binding<Bool>, defaultIdentity: LiveIdentity, sharedPlayer: LivePlayer?) {
+    init(room: LiveRoom, isCurrent: Bool, box: CGSize, safe: EdgeInsets, fold: Fold?, writes: Binding<Bool>, lockedRoom: Binding<String?>, defaultIdentity: LiveIdentity, sharedPlayer: LivePlayer?) {
         self.room = room
         self.isCurrent = isCurrent
         self.box = box
@@ -131,6 +143,7 @@ private struct LivePage: View {
         self.fold = fold
         self.isSharedPlayer = sharedPlayer != nil
         self._writes = writes
+        self._lockedRoom = lockedRoom
         self._identity = State(initialValue: defaultIdentity)
         self._player = State(initialValue: sharedPlayer ?? LivePlayer())
     }
@@ -195,6 +208,14 @@ private struct LivePage: View {
         ZStack(alignment: .topLeading) {
             ZStack {
                 Ambient(url: room.cover)
+                if player.size == nil {
+                    RemoteImage(url: room.cover, pixels: 1280).opacity(0.5)
+                        .frame(width: p.media.width, height: p.media.height).clipped().position(x: p.media.midX, y: p.media.midY)
+                }
+                LiveCanvas(layer: player.layer, media: p.media, chat: isClear || flies ? .zero : chatFrame,
+                           enabled: isCurrent && !writes && !showsAudience, ready: mode == .pip,
+                           spread: preparePiP, restore: restore, clear: clear, exitProgress: dragExit, exit: router.back, startPiP: startPiP)
+                    .frame(width: box.width, height: box.height)
                 picture.frame(width: p.media.width, height: p.media.height).clipped().position(x: p.media.midX, y: p.media.midY)
             }
             .contentShape(.rect)
@@ -204,17 +225,33 @@ private struct LivePage: View {
             HeartLayer(hearts: hearts)
             if !isClear {
                 Group {
-                    header(width: p.top.width).frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
+                    header(in: p.top).frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
                     talk(p).frame(width: p.talk.width, height: p.talk.height, alignment: .bottomLeading).offset(x: p.talk.minX, y: p.talk.minY)
                     if p.splitsActions {
                         actions.frame(width: p.edge, height: p.talk.maxY, alignment: .bottomTrailing).allowsHitTesting(!writes).opacity(writes ? 0 : 1)
                     }
                 }
                 .opacity(uiShown ? 1 : 0)
-                .transition(.opacity)
-            }
+                .transition(.offset(x: mode == .pip ? 0 : 60, y: mode == .pip ? 24 : 0).combined(with: .opacity))
+            } else if mode == .pip { pipBar }
         }
         .frame(width: box.width, height: box.height, alignment: .topLeading)
+        .offset(x: exitOffset)
+        .overlay {
+            if showsAudience { Color.clear.contentShape(.rect).onTapGesture { showsAudience = false } }
+        }
+        .sheet(isPresented: $showsAudience, onDismiss: {
+            guard let person = selectedViewer, isCurrent else { return }
+            selectedViewer = nil
+            returningToAudience = true
+            router.open(.author(person))
+        }) {
+            LiveAudiencePanel(chat: chat, count: onlineCount, position: $audiencePosition) { person in
+                selectedViewer = person
+                showsAudience = false
+            }
+            .mediaPanel(source: "audience", in: glass)
+        }
         .coordinateSpace(.named("live"))
         .animation(.smooth(duration: 0.3), value: player.size)
         .onAppear {
@@ -225,7 +262,7 @@ private struct LivePage: View {
         .task(id: isCurrent) {
             guard isCurrent else {
                 connectToken += 1
-                player.close(); chat.close(); isFollowed = nil
+                player.close(); chat.close(); followState = .unknown
                 return
             }
             try? await Task.sleep(for: .milliseconds(120))
@@ -235,8 +272,28 @@ private struct LivePage: View {
             await enter()
         }
         .onDisappear { leave() }
+        .onChange(of: isCurrent && (mode == .pip || showsAudience)) { _, lock in
+            if lock { lockedRoom = room.id } else if lockedRoom == room.id { lockedRoom = nil }
+        }
+        .onChange(of: backgroundPaused || interruptedPlayback) { _, paused in pip.setPaused(paused) }
+        .onChange(of: pip.stopped) {
+            if let error = pip.failure { router.say("无法开启画中画：\(error)") }
+            restore()
+            if phase == .background { backgroundWithoutPiP() }
+        }
+        .task(id: phase == .background && mode == .pip && !pip.active) {
+            guard phase == .background, mode == .pip, !pip.active else { return }
+            // 系统关闭了自动画中画时，恢复用户原来的后台播放偏好。
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, !pip.active else { return }
+            restore()
+            backgroundWithoutPiP()
+        }
         .onChange(of: client.generation) {
             guard isCurrent else { return }
+            showsAudience = false
+            audiencePosition = ScrollPosition(idType: String.self)
+            followState = .unknown
             if identity == .account, client.session != .signedIn {
                 player.close(); chat.close()
                 Task { await enter() }
@@ -248,6 +305,10 @@ private struct LivePage: View {
         // 允许后台播放时，控制中心等短暂失活无需清空视频队列。
         .onChange(of: phase) { old, new in
             guard isCurrent else { return }
+            if mode == .pip {
+                if new == .active, pip.active { restore() }
+                return
+            }
             switch new {
             case .active where background == .disconnected:
                 background = nil
@@ -263,20 +324,14 @@ private struct LivePage: View {
                 } else {
                     player.setSuspended(false)
                 }
-            case .background where backgroundPlayback:
-                background = .audioOnly
-                player.enterBackgroundAudio()
-            case .background:
-                background = .disconnected
-                connectToken += 1
-                player.close(); chat.close()
+            case .background: backgroundWithoutPiP()
             case .inactive where backgroundPlayback:
                 if old == .background { resumeFromBackgroundIfNeeded() }
             default: player.setSuspended(true)
             }
         }
         .onChange(of: chat.hasEnded) { _, ended in
-            if ended { LiveActivityController.shared.end(ifOwner: activityOwner) }
+            if ended { showsAudience = false; restore(); LiveActivityController.shared.end(ifOwner: activityOwner) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
             handleAudioInterruption(note)
@@ -296,8 +351,84 @@ private struct LivePage: View {
         }
     }
 
+    // MARK: 清屏与画中画
+
+    private func dragExit(_ offset: CGFloat) {
+        if offset > 0 { exitOffset = offset }
+        else { withAnimation(.spring(duration: 0.32, bounce: 0.08)) { exitOffset = 0 } }
+    }
+
+    private func clear() {
+        guard mode == .normal else { return }
+        withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .clear }
+    }
+
+    private func restore() {
+        let resume = pip.pausedInPiP && backgroundPaused && !interruptedPlayback && phase == .active
+        pip.reset()
+        if resume {
+            backgroundPaused = false
+            player.resumeFromBackground()
+            if backgroundPlayback { LiveActivityController.shared.update(isPaused: false) }
+        }
+        withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .normal }
+    }
+
+    private func preparePiP() {
+        guard mode != .pip, !chat.hasEnded, player.error == nil else { return }
+        guard pip.prepare(player) else {
+            clear()
+            router.say("当前设备不支持画中画")
+            return
+        }
+        pip.setPaused(backgroundPaused || interruptedPlayback)
+        pip.onPlay = { playing in
+            backgroundPaused = !playing
+            if playing { player.resumeFromBackground() } else { player.setSuspended(true) }
+            if backgroundPlayback { LiveActivityController.shared.update(isPaused: !playing) }
+        }
+        withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .pip }
+    }
+
+    private func startPiP() {
+        guard mode == .pip, !pip.active else { return }
+        if !pip.start() { router.say("画中画暂不可用，请在直播画面开始播放后重试") }
+    }
+
+    private var pipBar: some View {
+        HStack(spacing: 0) {
+            Button("退出画中画模式", systemImage: "xmark", action: restore)
+                .labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(.rect)
+            Divider().frame(height: 16)
+            Button(action: pip.active ? restore : startPiP) {
+                Label(pip.active ? "还原直播" : "上滑开启画中画", systemImage: pip.active ? "pip.exit" : "pip.enter")
+                    .padding(.horizontal, 14).frame(height: 44).contentShape(.rect)
+            }
+        }
+        .font(.footnote.weight(.medium)).buttonStyle(.plain)
+        .glassEffect(.regular, in: .capsule)
+        .padding(.bottom, max(12, safe.bottom))
+        .frame(width: box.width, height: box.height, alignment: .bottom)
+        .transition(.scale(scale: 0.9, anchor: .bottom).combined(with: .opacity))
+    }
+
+    private func backgroundWithoutPiP() {
+        guard isCurrent, background == nil else { return }
+        if backgroundPlayback {
+            background = .audioOnly
+            player.enterBackgroundAudio()
+        } else {
+            background = .disconnected
+            connectToken += 1
+            player.close(); chat.close()
+        }
+    }
+
     /// 返回信息流时把预览交还给原来的播放器，锁屏上点关闭则一起停掉。
     private func leave(keepPreview: Bool = true) {
+        pip.reset()
+        mode = .normal
+        if lockedRoom == room.id { lockedRoom = nil }
         LiveActivityController.shared.end(ifOwner: activityOwner)
         connectToken += 1
         if !isSharedPlayer || !keepPreview { player.close() }
@@ -318,12 +449,12 @@ private struct LivePage: View {
     private var taps: some Gesture {
         TapGesture(count: 2).exclusively(before: TapGesture().onEnded {
             guard Date.now.timeIntervalSince(lastLike) > 0.8 else { return }
-            withAnimation(.smooth(duration: 0.25)) { if writes { writes = false } else { isClear.toggle() } }
+            if writes { writes = false } else if isClear { restore() } else { clear() }
         })
     }
 
     private func enter() async {
-        let next = LiveGuest.shared.defaultIdentity(session: client.session)
+        let next = returningToAudience && client.session == .signedIn ? identity : LiveGuest.shared.defaultIdentity(session: client.session)
         identity = next
         await connect(next)
     }
@@ -331,9 +462,14 @@ private struct LivePage: View {
     private func connect(_ next: LiveIdentity) async {
         connectToken += 1
         let token = connectToken
-        isFollowed = nil
+        followState = .unknown
         // 弹幕和聊天不挡画面；从预览交接过来的直播流直接继续用
-        let chatTask = Task { await chat.open(room, identity: next) }
+        let chatTask = Task {
+            await chat.open(room, identity: next)
+            guard token == connectToken, returningToAudience, !Task.isCancelled else { return }
+            returningToAudience = false
+            showsAudience = true
+        }
         if !(isSharedPlayer && player.isActive(for: room.id)) {
             await player.open(room, identity: next)
         }
@@ -349,10 +485,13 @@ private struct LivePage: View {
     }
 
     private func refreshFollow() async {
-        guard identity == .account, client.session == .signedIn else { isFollowed = nil; return }
+        guard identity == .account, client.session == .signedIn else { followState = .unknown; return }
+        guard !followState.busy else { return }
+        let token = connectToken, generation = client.generation
+        let previous = followState
         let value = await client.isFollowing(room.owner)
-        guard identity == .account, client.session == .signedIn else { return }
-        isFollowed = value
+        guard token == connectToken, generation == client.generation, followState == previous else { return }
+        followState = value ? .followed : .available
     }
 
     private func switchIdentity(to target: LiveIdentity) async {
@@ -363,8 +502,9 @@ private struct LivePage: View {
         let token = connectToken
         player.close()
         chat.close()
-        isFollowed = nil
+        followState = .unknown
         if writes { writes = false }
+        audiencePosition = ScrollPosition(idType: String.self)
         identity = target
         async let stream: Void = player.open(room, identity: target)
         await chat.open(room, identity: target)
@@ -433,8 +573,6 @@ private struct LivePage: View {
 
     private var picture: some View {
         ZStack {
-            if player.size == nil { RemoteImage(url: room.cover, pixels: 1280).opacity(0.5) }
-            LiveCanvas(layer: player.layer)
             if chat.hasEnded {
                 ContentUnavailableView("直播已结束", systemImage: "play.slash")
             } else if let e = player.error {
@@ -453,99 +591,91 @@ private struct LivePage: View {
 
     // MARK: 顶上：主播和观众
 
-    /// 顶部：主播胶囊在左、身份胶囊居中、人数和关闭在右
-    private func header(width: CGFloat) -> some View {
-        let tight = width < 360
-        let hostLimit = max(74, (width - 72) / 2 - 8)
-        return ZStack {
-            HStack(spacing: 8) {
-                host(tight: tight, limit: hostLimit)
+    private func header(in bar: CGRect) -> some View {
+        // 以屏幕中线为锚，书本模式则用聊天所在半屏的中线。两侧内容独立排版。
+        let center = fold?.isTabletop == false ? bar.width / 2 : box.width / 2 - bar.minX
+        let tight = min(center, bar.width - center) < 164
+        let identityWidth: CGFloat = tight ? 44 : 70
+        // 18 Pro 上 12 + 141 = 153 pt，正好落在灵动岛左沿。
+        let hostLimit = min(141, center - (tight ? 28 : 47.5))
+        let gap: CGFloat = tight ? 4 : 7
+        let viewerWidth = min(72, max(52, bar.width - center - identityWidth / 2 - 44 - 2 * gap))
+        return ZStack(alignment: .leading) {
+            HStack(spacing: 0) {
+                LiveHostPill(owner: room.owner, limit: hostLimit,
+                             canFollow: identity == .account && !client.isMe(room.owner), state: followState,
+                             active: isCurrent && phase == .active && !showsAudience,
+                             open: { router.open(.author(room.owner)) }, follow: follow)
                 Spacer(minLength: 0)
-                audience
-                Button("关闭", systemImage: "xmark") {
-                    leave()
-                    router.back()
-                }
+                audience(width: viewerWidth)
+                Button("关闭", systemImage: "xmark") { router.back() }
                     .labelStyle(.iconOnly).font(.system(size: 15, weight: .semibold)).buttonStyle(.plain)
                     .frame(width: 44, height: 44).contentShape(.circle)
                     .glassEffect(.regular, in: .circle)
+                    .padding(.leading, gap)
             }
-            .frame(maxWidth: .infinity)
-            identityPill
+            identityPill(tight: tight, width: identityWidth)
+                .offset(x: center - identityWidth / 2)
         }
         .foregroundStyle(.white)
         .holdsTaps()
     }
 
-    private func host(tight: Bool, limit: CGFloat) -> some View {
-        let showFollow = identity == .account && isFollowed != true && !client.isMe(room.owner)
-        let fixed: CGFloat = showFollow ? 102 : 54
-        let textWidth = min(tight ? 48 : 60, max(30, limit - fixed))
-        return HStack(spacing: 6) {
-            Button { router.open(.author(room.owner)) } label: {
-                HStack(spacing: 6) {
-                    Avatar(url: room.owner.avatar, size: 34)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(room.owner.name).font(.footnote.weight(.semibold)).lineLimit(1).truncationMode(.tail)
-                        if !tight, let n = chat.likes {
-                            Text("\(n.short)本场点赞").font(.caption2.monospacedDigit()).foregroundStyle(.white.opacity(0.7))
-                                .contentTransition(.numericText()).animation(.smooth, value: n).lineLimit(1)
-                        }
-                    }
-                    .frame(maxWidth: textWidth, alignment: .leading)
-                }
-                .contentShape(.rect)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(room.owner.name)的主页")
-            if showFollow {
-                Button("关注", action: follow)
-                    .font(.footnote.weight(.semibold)).buttonStyle(.plain)
-                    .padding(.horizontal, 10).frame(height: 30).background(.brand, in: .capsule)
-                    .contentShape(.capsule)
-                    .transition(.scale(scale: 0.6).combined(with: .opacity))
-            }
-        }
-        .padding(.leading, 4).padding(.trailing, showFollow ? 6 : 10)
-        .frame(height: 44)
-        .glassEffect(.regular, in: .capsule)
-    }
-
-    private var identityPill: some View {
+    private func identityPill(tight: Bool, width: CGFloat) -> some View {
         Button(action: toggleIdentity) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 if switching {
                     ProgressView().controlSize(.mini).tint(.white)
                 } else {
-                    Image(systemName: identity == .guest ? "eye.slash" : "person.crop.circle")
-                        .font(.system(size: 13, weight: .semibold))
+                    if !tight {
+                        Image(systemName: identity == .guest ? "eye.slash" : "person.crop.circle")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(identity.title).font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.7)
                 }
-                Text(identity.title).font(.footnote.weight(.semibold)).lineLimit(1)
             }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 10).frame(height: 44)
+            .frame(width: width, height: 44)
             .contentShape(.capsule)
             .glassEffect(.regular, in: .capsule)
         }
         .buttonStyle(.plain)
         .disabled(switching)
-        .fixedSize()
         .accessibilityLabel(identity == .guest ? "当前游客身份，点击切换为账号" : "当前账号身份，点击切换为游客")
         .animation(.smooth(duration: 0.2), value: identity)
     }
 
-    @ViewBuilder private var audience: some View {
-        let count = chat.online.map(\.short) ?? room.viewers
-        if !count.isEmpty {
-            Text(count).font(.system(size: 14, weight: .semibold)).monospacedDigit().lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .contentTransition(.numericText())
-                .frame(width: 44, height: 44)
-                .glassEffect(.regular, in: .circle)
-                .animation(.smooth(duration: 0.3), value: count)
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(count)人在线")
+    private var onlineCount: String { LiveViewerCount.format(chat.online, fallback: room.viewers) }
+
+    private func audience(width: CGFloat) -> some View {
+        Button {
+            writes = false
+            showsAudience = true
+        } label: {
+            VStack(spacing: 1) {
+                if chat.audiencePrivacy != nil {
+                    Image(systemName: "lock.fill").font(.caption)
+                } else if !chat.viewers.isEmpty {
+                    HStack(spacing: -6) {
+                        ForEach(Array(chat.viewers.prefix(3).enumerated()), id: \.offset) { i, url in
+                            Avatar(url: url, size: 20).overlay { Circle().strokeBorder(.white.opacity(0.55), lineWidth: 1) }
+                                .zIndex(Double(-i))
+                        }
+                    }
+                } else {
+                    Image(systemName: "person.2.fill").font(.caption)
+                }
+                Text(onlineCount.isEmpty ? "观众" : onlineCount)
+                    .font(.system(size: 12, weight: .semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                    .frame(width: width - 12, height: 14)
+                    .contentTransition(.numericText()).animation(.smooth(duration: 0.3), value: onlineCount)
+            }
+            .frame(width: width, height: 44).contentShape(.capsule)
+            .glassEffect(.regular, in: .capsule)
         }
+        .buttonStyle(.plain)
+        .disabled(switching)
+        .accessibilityLabel(onlineCount.isEmpty ? "在线观众" : "\(onlineCount)人在线，查看观众")
+        .background { Color.clear.matchedTransitionSource(id: "audience", in: glass) }
     }
 
     // MARK: 底下：聊天、输入、操作
@@ -554,6 +684,7 @@ private struct LivePage: View {
         VStack(alignment: .leading, spacing: 10) {
             if !flies {
                 LiveChatList(chat: chat).gesture(taps).frame(minWidth: 0, maxWidth: 420, minHeight: writes ? 130 : 0, maxHeight: .infinity, alignment: .bottomLeading)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("live")) } action: { chatFrame = $0 }
                     // 竖屏时右边留一条，不把人全盖住
                     .padding(.trailing, p.talk.width > 330 && fold == nil && p.media.maxY > p.talk.minY ? p.talk.width * 0.18 : 0)
             }
@@ -592,7 +723,8 @@ private struct LivePage: View {
             ShareLink(item: room.webURL, subject: Text(room.owner.name), message: Text(room.title)) { Label("分享", systemImage: "arrowshape.turn.up.right.fill") }
                 .modifier(Round())
             Menu("更多", systemImage: "ellipsis") {
-                Button("清屏", systemImage: "rectangle") { withAnimation(.smooth(duration: 0.25)) { isClear = true } }
+                if let likes = chat.likes { Text("本场获赞 \(likes.short)") }
+                Button("清屏", systemImage: "rectangle", action: clear)
                 Toggle("飞行弹幕", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: $flies)
                 Button("重新连接", systemImage: "arrow.clockwise") {
                     player.close()
@@ -630,13 +762,28 @@ private struct LivePage: View {
     }
 
     private func follow() {
-        guard identity == .account else {
-            if client.session == .signedIn { router.say("游客身份不可关注") } else { router.showsLogin = true }
-            return
-        }
+        guard identity == .account, !switching, !followState.busy, followState != .followed else { return }
         guard client.session == .signedIn else { router.showsLogin = true; return }
-        withAnimation(.snappy) { isFollowed = true }
-        Task { do { try await client.setFollowed(room.owner, true) } catch { withAnimation { isFollowed = false }; router.handle(error) } }
+        let token = connectToken, generation = client.generation
+        let start = Date.now
+        followState = .sending(start)
+        Task {
+            do {
+                try await client.setFollowed(room.owner, true)
+                // 快速回包也让加号先收成圆弧。慢请求等平台确认后才画勾。
+                let remaining = 0.32 - Date.now.timeIntervalSince(start)
+                if remaining > 0 { try await Task.sleep(for: .seconds(remaining)) }
+                guard token == connectToken, generation == client.generation, followState == .sending(start) else { return }
+                followState = .confirmed(start: start, finish: .now)
+                try await Task.sleep(for: .milliseconds(720))
+                guard token == connectToken, generation == client.generation, followState.succeeded else { return }
+                withAnimation(.smooth(duration: 0.355)) { followState = .followed }
+            } catch {
+                guard token == connectToken, generation == client.generation else { return }
+                withAnimation(.smooth(duration: 0.18)) { followState = .available }
+                router.handle(error)
+            }
+        }
     }
 
     private func like(at point: CGPoint) {
@@ -653,22 +800,5 @@ private extension View {
     /// 按钮点偏一点，或者连点时按钮正忙，这一下会漏到画面上变成清屏，按钮就全没了。垫一层接住
     func holdsTaps() -> some View {
         background { Color.clear.contentShape(.rect).onTapGesture {}.padding(EdgeInsets(top: -8, leading: -12, bottom: -24, trailing: -12)) }
-    }
-}
-
-private struct LiveCanvas: UIViewRepresentable {
-    let layer: CALayer
-    func makeUIView(context: Context) -> Host { let v = Host(); v.hosted = layer; (layer as? AVSampleBufferDisplayLayer)?.videoGravity = .resizeAspectFill; v.layer.addSublayer(layer); v.isUserInteractionEnabled = false; return v }
-    func updateUIView(_ v: Host, context: Context) {}
-
-    final class Host: UIView {
-        var hosted: CALayer?
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            hosted?.frame = bounds
-            CATransaction.commit()
-        }
     }
 }

@@ -56,7 +56,6 @@ struct WatchScreen: View {
     private var isWideVideo: Bool { model.current.map { $0.live == nil && !$0.isGallery && $0.aspect > 1.05 } == true }
 
     private static let sideWidth: CGFloat = 372
-    private static let panelFraction: CGFloat = 0.62
     /// 底下那一条离屏幕底边多远，让开系统的横杠。键盘出来时跟着上去
     private static func barBottom(_ safe: EdgeInsets) -> CGFloat { safe.bottom > 60 ? safe.bottom + 8 : max(safe.bottom - 12, 12) }
 
@@ -133,7 +132,7 @@ struct WatchScreen: View {
                                 guard !theater || isLive else { return }
                                 opened(post)
                                 // 面板还没长出来，玻璃条就先淡掉
-                                if post.live == nil { sheetHeight = full * Self.panelFraction }
+                                if post.live == nil { sheetHeight = full * mediaPanelFraction }
                             }
                             .frame(width: clean?.width(post)).frame(maxWidth: .infinity)
                             .matchedTransitionSource(id: "panel", in: glass)
@@ -286,15 +285,7 @@ struct WatchScreen: View {
                         .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY - $0.safeAreaInsets.top } action: { top in
                             if showsPanel, !isClosing { sheetHeight = max(full - top, 0) }
                         }
-                        // 不用 .large：到了那一档系统会在底下垫实色，就不透了
-                        .presentationDetents([.fraction(Self.panelFraction), .fraction(0.98)])
-                        .presentationDragIndicator(.visible)
-                        .preferredColorScheme(.dark)
-                        .quietSheet(dim: 0.28)
-                        // 拉到全屏也不让系统在后面加黑，和半屏时一样透
-                        .presentationBackgroundInteraction(.enabled)
-                        .presentationContentInteraction(.scrolls)
-                        .navigationTransition(.zoom(sourceID: "panel", in: glass))
+                        .mediaPanel(source: "panel", in: glass)
                         .background { SheetClosing { closePanel() } }
                 }
             }
