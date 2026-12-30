@@ -46,7 +46,6 @@ struct SettingsScreen: View {
     @AppStorage("display.enhance") private var enhance = false
     @AppStorage("display.strength") private var strength = "自动"
     @AppStorage("comments.size") private var mediaSize = CommentSize.medium
-    @AppStorage("comments.island") private var island = true
     @AppStorage("series.badge") private var badge = SeriesBadge.auto
     @AppStorage("phone.fold") private var manual = true
     @AppStorage("comments.published") private var commentTime = CommentTimeStyle.smart
@@ -110,7 +109,6 @@ struct SettingsScreen: View {
                 }
                 Section("评论区") {
                     ChoiceRow(title: "看图卡片大小（图片与表情包）", selection: $mediaSize, options: CommentSize.allCases, display: { $0.rawValue })
-                    Toggle("看图时显示灵动岛光效", isOn: $island).tint(.green)
                     ChoiceRow(title: "作品、评论与回复时间", selection: $commentTime,
                               options: CommentTimeStyle.allCases, display: { $0.rawValue })
                 }

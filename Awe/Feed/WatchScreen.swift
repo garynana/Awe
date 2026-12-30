@@ -517,8 +517,9 @@ struct WatchScreen: View {
         let enabled = manual && UIDevice.current.userInterfaceIdiom == .phone && !isClean && !theater
         let compact = enabled && collapsedID == post.id
         let collapse: (() -> Void)? = enabled ? {
-            guard model.current?.id == post.id, !showsPanel, scrub == nil else { return }
+            guard model.current?.id == post.id, !showsPanel, scrub == nil, !compact, collapsedID != post.id else { return }
             collapsedID = post.id
+            UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.55)
         } : nil
         GeometryReader { bar in
             GlassBar(post: post, model: model, isCompact: theater && !isLive, clean: clean, hasGlass: false, folded: compact, collapseAvatar: collapse, locksSpeed: locksSpeed, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) {

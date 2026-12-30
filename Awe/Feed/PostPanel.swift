@@ -129,7 +129,11 @@ struct PostPanel: View {
     @State private var draft = Draft()
     @State private var target: (thread: Comment, reply: Comment?)?
     @State private var isSending = false
-    @State private var picture: Comment.Picture?
+    private struct Selection: Identifiable {
+        let id: Comment.Picture
+        let origin: CGRect
+    }
+    @State private var picture: Selection?
 
     private func gallery(_ first: Comment.Picture) -> [Comment.Picture] {
         var seen = Set<Comment.Picture>()
@@ -194,7 +198,7 @@ struct PostPanel: View {
             if model.post.id != post.id { model = CommentsModel(post); target = nil; draft.clear(); attachment = nil }
             await model.loadMore()
         }
-        .fullScreenCover(item: $picture) { CommentGallery(items: gallery($0), selected: $0) }
+        .fullScreenCover(item: $picture) { CommentGallery(items: gallery($0.id), selected: $0.id, origin: $0.origin) }
         .hostsLogin()
     }
 
@@ -274,16 +278,21 @@ struct PostPanel: View {
                 if !c.pictures.isEmpty {
                     HStack(spacing: 6) {
                         ForEach(c.pictures, id: \.self) { p in
-                            Button {
-                                var t = Transaction()
-                                t.disablesAnimations = true
-                                withTransaction(t) { picture = p }
-                            } label: {
-                                RemoteImage(url: p.thumb, pixels: 400)
-                                    .frame(width: min(max(120 * p.aspect, 70), 180), height: 120)
-                                    .clipShape(.rect(cornerRadius: 10))
+                            GeometryReader { thumb in
+                                Button {
+                                    var t = Transaction()
+                                    t.disablesAnimations = true
+                                    withTransaction(t) {
+                                        picture = Selection(id: p, origin: thumb.frame(in: .global))
+                                    }
+                                } label: {
+                                    RemoteImage(url: p.thumb, pixels: 400)
+                                        .frame(width: thumb.size.width, height: thumb.size.height)
+                                        .clipShape(.rect(cornerRadius: 10))
+                                }
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
+                            .frame(width: min(max(120 * p.aspect, 70), 180), height: 120)
                         }
                     }
                     .padding(.top, 2)

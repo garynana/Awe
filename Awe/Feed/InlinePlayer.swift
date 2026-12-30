@@ -25,13 +25,15 @@ struct InlinePlayer: View {
     @Environment(\.scenePhase) private var scene
     @State private var presentation = CGSize.zero
     @State private var left = false
+    @State private var expanded = false
 
     private func dimensions(in area: CGSize) -> CGSize {
         let source = CGFloat(feed.current?.aspect ?? 1)
         let ratio = presentation.width > 0 && presentation.height > 0
             ? presentation.width / presentation.height : source
         let aspect = ratio.isFinite && ratio > 0 ? ratio : 1
-        let width = min(190, area.width * 0.44, area.height * 0.6 * aspect)
+        let normal = min(190, area.width * 0.44, area.height * 0.6 * aspect)
+        let width = min(normal * (expanded ? 1.3 : 1), max(0, area.width - 20), max(0, area.height - 20) * aspect)
         return CGSize(width: width, height: width / aspect)
     }
 
@@ -52,12 +54,28 @@ struct InlinePlayer: View {
         GeometryReader { geo in
             let size = dimensions(in: geo.size)
             let width = size.width, height = size.height
-            let room = max(1, geo.size.height - height - 20)
-            let x = left ? width / 2 + 10 : geo.size.width - width / 2 - 10
-            let y = height / 2 + 10 + fraction * room
+            // The overlay inherits the navigation stack's safe area, including the keyboard.
+            let room = max(0, geo.size.height - height - 20)
+            let inset = width / 2 + 10
+            let x = left ? inset : geo.size.width - inset
+            let top = height / 2 + 10
+            let y = top + fraction * room
+            let centerX = min(geo.size.width - inset, max(inset, x + drag.width))
+            let centerY = min(top + room, max(top, y + drag.height))
             MiniVideo(player: feed.pool.floatingPlayer)
                 .frame(width: width, height: height).background(.black)
                 .contentShape(.rect).onTapGesture { router.restoreMini() }
+                .overlay(alignment: .topLeading) {
+                    Button {
+                        withAnimation(.smooth(duration: 0.22)) { expanded.toggle() }
+                        UIImpactFeedbackGenerator(style: .soft).impactOccurred(intensity: 0.55)
+                    } label: {
+                        Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .frame(width: 30, height: 30).glassEffect(.regular, in: .circle)
+                            .frame(width: 44, height: 44).contentShape(.rect)
+                    }.buttonStyle(.plain).accessibilityLabel(expanded ? "恢复小窗尺寸" : "放大小窗")
+                }
                 .overlay(alignment: .topTrailing) {
                     Button { router.closeMini() } label: {
                         Image(systemName: "xmark").frame(width: 32, height: 32)
@@ -69,10 +87,10 @@ struct InlinePlayer: View {
                     }.buttonStyle(.glass).padding(6).accessibilityLabel(feed.pool.clock.isPaused ? "播放" : "暂停")
                 }
                 .clipShape(.rect(cornerRadius: 20)).shadow(radius: 8)
-                .position(x: x + drag.width, y: y + drag.height)
+                .position(x: centerX, y: centerY)
                 .gesture(DragGesture(minimumDistance: 8).updating($drag) { v, s, _ in s = v.translation }.onEnded { v in
                     left = x + v.translation.width < geo.size.width / 2
-                    fraction = min(1, max(0, fraction + v.translation.height / room))
+                    fraction = min(1, max(0, fraction + v.translation.height / max(room, 1)))
                 })
         }
         .onReceive(sizes(feed.pool.floatingPlayer)) { value in
