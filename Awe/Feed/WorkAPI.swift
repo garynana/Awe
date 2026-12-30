@@ -3,15 +3,6 @@ import Foundation
 
 /// DYYY 的分享链接 GET 请求与视频列表格式；兼容作品详情和扁平统计字段。
 enum WorkAPI {
-    struct TikQuery {
-        private var last: Int?
-        mutating func begin(_ retry: Int) -> Bool {
-            guard last != retry else { return false }
-            last = retry
-            return true
-        }
-    }
-
     struct Failure: LocalizedError {
         let message: String
         init(_ message: String) { self.message = message }
@@ -46,6 +37,19 @@ enum WorkAPI {
         return url
     }
 
+    static func validate(status: Int?) throws {
+        guard let status, (200..<300).contains(status) else {
+            throw Failure(status.map { "接口请求失败（HTTP \($0)）" } ?? "无有效 HTTP 响应")
+        }
+    }
+
+    static func tikURL(id: String) throws -> URL {
+        guard (1...20).contains(id.utf8.count), id.utf8.allSatisfy({ (48...57).contains($0) }),
+              let url = URL(string: "https://api.tikhub.io/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids=" + id)
+        else { throw Failure("作品 ID 无效") }
+        return url
+    }
+
     static func payload(_ bytes: Data, id: String) throws -> Object {
         guard let root = try? JSONSerialization.jsonObject(with: bytes) as? Object else {
             throw Failure("接口未返回有效的 JSON 对象")
@@ -55,8 +59,16 @@ enum WorkAPI {
         }
         let data = root["data"] ?? root
         let dict = data as? Object
-        let nested = dict?["statistics_list"] ?? dict?["aweme_statistics"] ?? dict?["statistics"] ?? dict?["item_list"]
-        let rows = (nested as? [Object]) ?? (data as? [Object])
+        if let status = dict?["status_code"], String(describing: status) != "0" {
+            throw Failure("接口未成功返回作品数据")
+        }
+        let containers = ["statistics_list", "aweme_statistics", "statistics", "item_list"]
+        let arrays = containers.filter { dict?[$0] is [Any] }
+        if let key = arrays.first, !(dict?[key] is [Object]) {
+            throw Failure("统计列表包含无效条目")
+        }
+        guard arrays.count <= 1 else { throw Failure("接口返回多个统计列表，无法确认来源") }
+        let rows = arrays.first.flatMap { dict?[$0] as? [Object] } ?? (data as? [Object])
         let objects = rows ?? dict.map { [$0] } ?? []
         // Validate the work before either statistics or download URLs reach the cache.
         func matches(_ object: Object, required: Bool) -> Bool {
@@ -64,29 +76,50 @@ enum WorkAPI {
             if keys.isEmpty { return !required }
             return keys.allSatisfy { key in
                 if let text = key as? String { return text == id }
-                guard let number = key as? NSNumber, String(cString: number.objCType) != "c" else { return false }
+                guard let number = key as? NSNumber, ["q", "Q", "i", "I", "s", "S", "l", "L"].contains(String(cString: number.objCType)) else { return false }
                 return number.stringValue == id
             }
         }
+        if root["data"] != nil {
+            let envelope = root.filter { $0.key == "aweme_id" || $0.key == "item_id" }
+            guard matches(envelope, required: false) else { throw Failure("响应外层作品 ID 不匹配") }
+        }
+        if let dict, rows != nil, !matches(dict, required: false) {
+            throw Failure("接口返回的作品 ID 不匹配")
+        }
+        var selected: Object?
         for obj in objects where !id.isEmpty {
             let detail = obj["aweme_detail"] as? Object ?? obj
             let item = detail[id] as? Object ?? detail
             guard matches(obj, required: false), matches(detail, required: false),
                   matches(item, required: true) else { continue }
-            let stats = item["statistics"] as? Object ?? item["stats"] as? Object
-            if let stats, !matches(stats, required: false) { continue }
-            return item
+            guard selected == nil else { throw Failure("接口返回多条同 ID 数据，无法确定统计行") }
+            let nested = ["statistics", "stats"].filter { item[$0] != nil && !(item[$0] is NSNull) }
+            for key in nested {
+                guard let stats = item[key] as? Object else { throw Failure("统计对象格式无效") }
+                guard matches(stats, required: false) else { throw Failure("嵌套统计作品 ID 不匹配") }
+            }
+            guard nested.count <= 1 else { throw Failure("接口返回多个统计对象，无法确定来源") }
+            selected = item
         }
-        throw Failure("接口未返回当前作品的数据")
+        guard let selected else { throw Failure("接口未返回当前作品的数据") }
+        return selected
     }
 
-    static func counts(_ obj: Object) throws -> [String: Int] {
-        let stats = obj["statistics"] as? Object ?? obj["stats"] as? Object ?? obj
+    static func counts(_ obj: Object, canonicalOnly: Bool = false) throws -> [String: Int] {
+        let nested = obj["statistics"] as? Object ?? obj["stats"] as? Object
+        let stats = nested ?? obj
         var result: [String: Int] = [:]
         for key in ["play", "digg", "comment", "collect", "share", "recommend", "download"] {
-            let aliases = [key + "_count", key + "Count", key] + (key == "play" ? ["views"] : [])
+            let aliases = canonicalOnly ? [key + "_count"] : [key + "_count", key + "Count", key] + (key == "play" ? ["views"] : [])
             for name in aliases {
-                guard let raw = stats[name], let number = Int(String(describing: raw)), number >= 0 else { continue }
+                guard let raw = stats[name] else { continue }
+                if let n = raw as? NSNumber, String(cString: n.objCType) == "c" { break }
+                guard let number = Int(String(describing: raw)), number >= 0 else { break }
+                if nested != nil, let outer = obj[key + "_count"],
+                   let other = Int(String(describing: outer)), other >= 0, other != number {
+                    throw Failure("外层与嵌套统计字段不一致（" + key + "_count）")
+                }
                 result[key] = number
                 break
             }
@@ -113,6 +146,70 @@ enum WorkAPI {
             }
         }
         guard !result.isEmpty else { throw Failure("未找到可用的 HTTPS 视频直链") }
+        return result
+    }
+}
+
+struct WorkResult {
+    var counts: [String: Int] = [:]
+    var videos: [WorkAPI.Video] = []
+    var message: String?
+    var builtIn = false
+    var origin = "当前作品自带数据"
+    var cached = false
+    var refreshed = false
+    var requestedID = ""
+}
+
+@MainActor
+enum WorkCache {
+    struct Key: Hashable {
+        let generation: Int
+        let id: String
+        let kind: String
+        let configuration: Int
+    }
+    private static var entries: [Key: (Date, WorkResult)] = [:]
+    private struct Flight {
+        let token: UUID
+        let refresh: Bool
+        let task: Task<WorkResult, Never>
+    }
+    private static var running: [Key: Flight] = [:]
+
+    static func get(_ key: Key, refresh: Bool, make: @escaping @MainActor () async -> WorkResult) async -> WorkResult {
+        entries = entries.filter { $0.value.0 > Date() }
+        if refresh { entries[key] = nil }
+        if let existing = running[key], !refresh || existing.refresh { return await existing.task.value }
+        if !refresh, var hit = entries[key]?.1 {
+            hit.cached = true
+            hit.refreshed = false
+            return hit
+        }
+        // A manual refresh supersedes the original lookup for all of its waiters.
+        running[key]?.task.cancel()
+        let task = Task {
+            var result = await make()
+            if Task.isCancelled {
+                return WorkResult(message: "旧请求已由刷新取代", origin: key.kind, requestedID: key.id)
+            }
+            guard result.requestedID == key.id else {
+                return WorkResult(message: "请求与缓存作品 ID 不匹配", origin: key.kind, requestedID: key.id)
+            }
+            result.refreshed = refresh
+            return result
+        }
+        let token = UUID()
+        running[key] = Flight(token: token, refresh: refresh, task: task)
+        let result = await task.value
+        guard running[key]?.token == token else { return result }
+        running[key] = nil
+        if result.message == nil && (!result.counts.isEmpty || !result.videos.isEmpty) {
+            if entries.count >= 48, let first = entries.min(by: { $0.value.0 < $1.value.0 })?.key {
+                entries[first] = nil
+            }
+            entries[key] = (Date().addingTimeInterval(60), result)
+        }
         return result
     }
 }

@@ -4,7 +4,7 @@ import CoreGraphics
 
 @main
 struct CheckControls {
-    static func main() throws {
+    @MainActor static func main() async throws {
         for box in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 12, y: 8, width: 800, height: 390)] {
             for mode in TapLayout.allCases {
                 for x in [-1,0,1] {
@@ -76,12 +76,6 @@ struct CheckControls {
         precondition(galleryActions.filter { $0 == .save }.count == 1)
         precondition(!WheelAction.choices(gallery: false).contains(.movie))
         precondition(!WheelAction.choices(gallery: false).contains(.picture))
-        var query = WorkAPI.TikQuery()
-        precondition(query.begin(0))
-        precondition(!query.begin(0))
-        precondition(query.begin(1))
-        precondition(!query.begin(1))
-        print("Gallery wheel and automatic TikHub request checks passed")
         print("Wheel action checks passed")
         for mode in PlaybackMode.allCases {
             for clean in [false, true] {
@@ -141,5 +135,77 @@ struct CheckControls {
         precondition((try? payload(#"{"data":{"aweme_id":"99"}}"#)) == nil)
         precondition((try? WorkAPI.videos(["url":"file:///tmp/a"])) == nil)
         print("Work API checks passed")
+        try await checkStatistics()
+    }
+
+    @MainActor private static func checkStatistics() async throws {
+        let id = "9007199254740993001", second = "9007199254740993002"
+        let bytes = Data(#"{"code":200,"data":{"status_code":0,"statistics_list":[{"aweme_id":"9007199254740993001","share_count":87,"digg_count":345,"collect_count":23,"comment_count":44,"play_count":123456,"download_count":18}]}}"#.utf8)
+        let endpoint = try WorkAPI.tikURL(id: id)
+        precondition(endpoint.query == "aweme_ids=" + id)
+        precondition((try? WorkAPI.tikURL(id: id + "&x=1")) == nil)
+        let multi = Data(#"{"data":{"statistics_list":[{"aweme_id":"9007199254740993002","share_count":87},{"aweme_id":9007199254740993001,"statistics":{"aweme_id":"9007199254740993001","share_count":12345}}]}}"#.utf8)
+        let row = try WorkAPI.payload(multi, id: id)
+        let exact = try WorkAPI.counts(row, canonicalOnly: true)
+        precondition(exact == ["share":12345])
+        for bad in [
+            #"{"data":{"aweme_id":"9007199254740993001","statistics_list":[null],"share_count":87}}"#,
+            #"{"data":{"aweme_id":"9007199254740993001","statistics":true,"share_count":87}}"#,
+            #"{"aweme_id":"99","data":{"aweme_id":"9007199254740993001","share_count":87}}"#,
+            #"{"data":[{"aweme_id":"9007199254740993001","share_count":87},{"aweme_id":"9007199254740993001","share_count":12345}]}"#,
+            #"{"data":{"aweme_id":"9007199254740993001","statistics":{"aweme_id":"9007199254740993002","share_count":87}}}"#,
+            #"{"data":{"aweme_id":"9007199254740993001","share_count":12345,"statistics":{"share_count":87}}}"#,
+            #"{"data":{"aweme_id":"9007199254740993001","share_count":false,"share":87}}"#
+        ] {
+            precondition((try? WorkAPI.counts(WorkAPI.payload(Data(bad.utf8), id: id))) == nil)
+        }
+        let parsed = try WorkAPI.counts(WorkAPI.payload(bytes, id: id), canonicalOnly: true)
+        precondition(parsed["share"] == 87)
+        let result = WorkResult(counts: parsed, origin: "TikHub", requestedID: id)
+        precondition((try? WorkAPI.payload(bytes, id: second)) == nil)
+        let zero = Data(#"{"data":{"aweme_id":9007199254740993002,"play_count":0,"share_count":-1,"download_count":false}}"#.utf8)
+        let validZero = try WorkAPI.counts(WorkAPI.payload(zero, id: second))
+        precondition(validZero == ["play":0])
+        precondition((try? WorkAPI.counts(["share":87], canonicalOnly: true)) == nil)
+        let mismatch = Data(#"{"data":{"aweme_id":"99","statistics_list":[{"aweme_id":"9007199254740993001","share_count":87}]}}"#.utf8)
+        precondition((try? WorkAPI.payload(mismatch, id: id)) == nil)
+        let failed = WorkResult(message: "HTTP 503", origin: "TikHub", requestedID: second)
+        for status in [401, 429, 503] {
+            precondition((try? WorkAPI.validate(status: status)) == nil)
+        }
+        try WorkAPI.validate(status: 200)
+        let key = WorkCache.Key(generation: 0, id: id, kind: "TikHub", configuration: 1)
+        let other = WorkCache.Key(generation: 0, id: id, kind: "自定义接口", configuration: 1)
+        let initial = await WorkCache.get(key, refresh: false) { result }
+        let cached = await WorkCache.get(key, refresh: false) { fatalError("expected hit") }
+        precondition(!initial.cached && cached.cached && cached.counts == parsed)
+        let secondKey = WorkCache.Key(generation: 0, id: second, kind: "TikHub", configuration: 1)
+        let mixed = await WorkCache.get(secondKey, refresh: false) { result }
+        precondition(mixed.counts.isEmpty && mixed.message != nil)
+        let secondResult = await WorkCache.get(secondKey, refresh: false) { failed }
+        precondition(!secondResult.cached && secondResult.counts.isEmpty)
+        let separate = await WorkCache.get(other, refresh: false) { WorkResult(counts: ["play":17], requestedID: id) }
+        precondition(!separate.cached && separate.counts["play"] == 17)
+        let fresh = await WorkCache.get(key, refresh: true) { WorkResult(counts: ["play":15], requestedID: id) }
+        precondition(fresh.refreshed && !fresh.cached && fresh.counts["play"] == 15)
+        _ = await WorkCache.get(key, refresh: true) { WorkResult(message: "HTTP 503", requestedID: id) }
+        let afterFailure = await WorkCache.get(key, refresh: false) { result }
+        precondition(!afterFailure.cached && afterFailure.counts["play"] == 123456)
+        // Resolve the superseded request last, after the refresh has populated the cache.
+        let raceKey = WorkCache.Key(generation: 1, id: id, kind: "TikHub", configuration: 1)
+        var release: CheckedContinuation<Void, Never>? = nil
+        let slow = Task { @MainActor in
+            await WorkCache.get(raceKey, refresh: false) {
+                await withCheckedContinuation { release = $0 }
+                return result
+            }
+        }
+        while release == nil { await Task.yield() }
+        let updated = await WorkCache.get(raceKey, refresh: true) { WorkResult(counts: ["play":9], requestedID: id) }
+        release?.resume()
+        let obsolete = await slow.value
+        let winner = await WorkCache.get(raceKey, refresh: false) { fatalError("lost refresh") }
+        precondition(obsolete.counts.isEmpty && winner.cached && winner.counts == updated.counts)
+        print("Work sources, missing values and refresh checks passed")
     }
 }

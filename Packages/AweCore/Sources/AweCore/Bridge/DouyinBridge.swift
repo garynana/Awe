@@ -123,7 +123,7 @@ struct DYAweme: Identifiable, Codable, Equatable, Sendable {
     }
 
     struct Author: Codable, Hashable { let name: String; let avatar: String?; let secUid: String?; var uid: String? = nil; var follow: Int? = nil; var follower: Int? = nil; var handle: String? = nil }
-    struct Stats: Codable, Equatable { let digg: Int; let comment: Int; let collect: Int; let share: Int; var play: Int? = nil; var recommend: Int? = nil; var download: Int? = nil }
+    struct Stats: Codable, Equatable { let digg: Int; let comment: Int; let collect: Int; let share: Int; var play: Int? = nil; var recommend: Int? = nil; var download: Int? = nil; var missing: [String]? = nil }
 
     /// 视频画面高宽比，不是界面方向。界面布局看容器尺寸 / size class。
     var isTallFrame: Bool { height > width * 1.05 }
@@ -1182,7 +1182,13 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
       browser_name: 'Safari', browser_version: '26.0', browser_online: 'true', engine_name: 'WebKit', engine_version: '605.1.15',
       os_name: 'Mac OS', os_version: '10.15.7', cpu_core_num: '8', device_memory: '8', platform: 'PC', downlink: '10',
       effective_type: '4g', round_trip_time: '50' };
-    const parse = t => { try { return JSON.parse(t) } catch (e) { return null } };
+    // Keep decimal work IDs intact before JS converts unquoted 64-bit integers to Double.
+    const parse = t => {
+      try {
+        const exact = typeof t === 'string' ? t.replace(/("(?:aweme_id|item_id)"\s*:\s*)([0-9]{16,})(?=\s*[,}])/g, '$1"$2"') : t;
+        return JSON.parse(exact);
+      } catch (e) { return null }
+    };
     // 抖音安全 SDK 在 load 之后还要一会儿才接管 XHR；没接管就发写请求会不带 a_bogus 签名，
     // 服务端直接丢弃（200 空 body 或 403），而读接口不受影响。写接口一律先等它就绪。
     const sdkReady = async (ms) => {
@@ -1286,7 +1292,9 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     };
     const mapA = a => {
       const v = a.video || {}, urls = (v.play_addr && v.play_addr.url_list) || [];
-      const st = a.statistics || {};
+      const statsForWork = a.statistics || {};
+      const conflict = [statsForWork.aweme_id, statsForWork.item_id].find(id => id != null && String(id) !== String(a.aweme_id));
+      const st = conflict === undefined ? statsForWork : {};
       const allURLs = [...urls, ...((v.bit_rate || []).filter(withAudio).flatMap(r => (r.play_addr && r.play_addr.url_list) || []))];
       const def = pickPlay(urls), br = bestRate(v), best = br ? pickPlay(br.play_addr.url_list) : null;
       // 最优档没有重定向地址时，退而求其次找任意一档的重定向地址（直连 CDN 现在 403，不能用来起播）
@@ -1319,9 +1327,17 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         publicationCityCode: typeof a.city === 'string' ? a.city : Number.isSafeInteger(a.city) ? String(a.city) : null,
         publicationCountry: a.region == null ? null : typeof a.region === 'string' ? a.region : '?',
         aiDeclaration: a.risk_infos && typeof a.risk_infos.content === 'string' && /(?:\bAI\b|人工智能)/i.test(a.risk_infos.content) ? (a.risk_infos.content.trim() || null) : null,
-        stats: { digg: st.digg_count || 0, comment: st.comment_count || 0, collect: st.collect_count || 0, share: st.share_count || 0, play: st.play_count == null ? null : Number(st.play_count),
-          recommend: st.recommend_count == null ? null : Number(st.recommend_count),
-          download: st.download_count == null ? null : Number(st.download_count) },
+        stats: (() => {
+          const result = { missing: [] };
+          for (const key of ['digg', 'comment', 'collect', 'share', 'play', 'recommend', 'download']) {
+            const raw = st[key + '_count'];
+            const n = typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw;
+            const known = Number.isSafeInteger(n) && n >= 0 && (key !== 'play' || n > 0);
+            if (!known) result.missing.push(key);
+            result[key] = known ? n : (['digg', 'comment', 'collect', 'share'].includes(key) ? 0 : null);
+          }
+          return result;
+        })(),
         music: (a.music && a.music.title) || '',
         shortShare: [a.share_url, a.shareUrl, a.share_info?.share_url, a.share_info?.share_desc, a.share_info?.share_title, a.shareInfo?.shareUrl, a.shareInfo?.shareDesc].find(v => typeof v === 'string' && v.includes('https://v.douyin.com/')) || null,
         musicURL: galleryMusic(a),
