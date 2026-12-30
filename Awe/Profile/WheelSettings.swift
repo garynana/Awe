@@ -43,7 +43,7 @@ struct WheelSettings: View {
                 Text("下载接口留空时使用 Awe 内置保存。仅在使用对应功能时请求。填写可信的 HTTPS GET 接口，{id} 代表作品 ID，{url} 代表作品链接。以 url= 结尾时自动追加链接。不会发送抖音登录信息。")
             }
             Section("返回格式") {
-                Text("作品数据支持 data.statistics、data.aweme_detail.statistics 或 data 下的 play_count、digg_count、collect_count、comment_count、share_count。留空只显示已有数据。")
+                Text("作品需带匹配的 aweme_id、item_id 或 id。播放量读取 play_count，互动数优先取当前作品。接口仅补齐缺项，差异会在作品数据中标明。")
                 Text("解析下载兼容 DYYY 的 data.video_list（level、url）、video_url、video 或 url，需返回 HTTPS 视频直链。")
             }.contentFont(13, fallback: .footnote).foregroundStyle(.secondary)
         }

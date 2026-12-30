@@ -3,15 +3,6 @@ import Foundation
 
 /// DYYY 的分享链接 GET 请求与视频列表格式；兼容作品详情和扁平统计字段。
 enum WorkAPI {
-    struct TikQuery {
-        private var last: Int?
-        mutating func begin(_ retry: Int) -> Bool {
-            guard last != retry else { return false }
-            last = retry
-            return true
-        }
-    }
-
     struct Failure: LocalizedError {
         let message: String
         init(_ message: String) { self.message = message }
@@ -46,6 +37,12 @@ enum WorkAPI {
         return url
     }
 
+    static func validate(status: Int?) throws {
+        guard let status, (200..<300).contains(status) else {
+            throw Failure(status.map { "接口请求失败（HTTP \($0)）" } ?? "无有效 HTTP 响应")
+        }
+    }
+
     static func payload(_ bytes: Data, id: String) throws -> Object {
         guard let root = try? JSONSerialization.jsonObject(with: bytes) as? Object else {
             throw Failure("接口未返回有效的 JSON 对象")
@@ -55,6 +52,9 @@ enum WorkAPI {
         }
         let data = root["data"] ?? root
         let dict = data as? Object
+        if let status = dict?["status_code"], String(describing: status) != "0" {
+            throw Failure("接口未成功返回作品数据")
+        }
         let nested = dict?["statistics_list"] ?? dict?["aweme_statistics"] ?? dict?["statistics"] ?? dict?["item_list"]
         let rows = (nested as? [Object]) ?? (data as? [Object])
         let objects = rows ?? dict.map { [$0] } ?? []
@@ -68,6 +68,9 @@ enum WorkAPI {
                 return number.stringValue == id
             }
         }
+        if let dict, rows != nil, !matches(dict, required: false) {
+            throw Failure("接口返回的作品 ID 不匹配")
+        }
         for obj in objects where !id.isEmpty {
             let detail = obj["aweme_detail"] as? Object ?? obj
             let item = detail[id] as? Object ?? detail
@@ -80,13 +83,15 @@ enum WorkAPI {
         throw Failure("接口未返回当前作品的数据")
     }
 
-    static func counts(_ obj: Object) throws -> [String: Int] {
+    static func counts(_ obj: Object, canonicalOnly: Bool = false) throws -> [String: Int] {
         let stats = obj["statistics"] as? Object ?? obj["stats"] as? Object ?? obj
         var result: [String: Int] = [:]
         for key in ["play", "digg", "comment", "collect", "share", "recommend", "download"] {
-            let aliases = [key + "_count", key + "Count", key] + (key == "play" ? ["views"] : [])
+            let aliases = canonicalOnly ? [key + "_count"] : [key + "_count", key + "Count", key] + (key == "play" ? ["views"] : [])
             for name in aliases {
-                guard let raw = stats[name], let number = Int(String(describing: raw)), number >= 0 else { continue }
+                guard let raw = stats[name] else { continue }
+                if let n = raw as? NSNumber, String(cString: n.objCType) == "c" { continue }
+                guard let number = Int(String(describing: raw)), number >= 0 else { continue }
                 result[key] = number
                 break
             }
@@ -113,6 +118,110 @@ enum WorkAPI {
             }
         }
         guard !result.isEmpty else { throw Failure("未找到可用的 HTTPS 视频直链") }
+        return result
+    }
+}
+
+extension WorkAPI {
+    struct Report {
+        var metrics: [(String, String)] = []
+        var notes: [String] = []
+    }
+
+    /// Resolve every time the view reads the current reactions, never cache merged totals.
+    static func report(current: [String: Int], result: WorkResult) -> Report {
+        let fields = [("play", "播放量"), ("digg", "点赞量"), ("recommend", "推荐量"),
+                      ("share", "分享量"), ("comment", "评论量"), ("collect", "收藏量"), ("download", "下载量")]
+        var report = Report()
+        var sources: [String: [String]] = [:]
+        var differences: [String] = []
+        for (key, label) in fields {
+            let local = current[key].flatMap { $0 >= 0 && (key != "play" || $0 > 0) ? $0 : nil }
+            let remote = result.counts[key].flatMap { $0 >= 0 ? $0 : nil }
+            let provider = key == "play" ? result.playOrigin ?? result.origin : result.origin
+            let useRemote = remote != nil && (local == nil || (key == "play" && remote != 0))
+            let value = useRemote ? remote : local
+            report.metrics.append((label, value.map { String($0) } ?? "未提供"))
+            if value != nil {
+                sources[useRemote ? provider : "当前作品", default: []].append(label)
+            }
+            if let local, let remote, local != remote, !useRemote {
+                differences.append(label)
+            }
+        }
+        for name in sources.keys.sorted() {
+            report.notes.append(name + " · " + (sources[name] ?? []).joined(separator: "、"))
+        }
+        if !differences.isEmpty {
+            report.notes.append(result.origin + " 的" + differences.joined(separator: "、") + "与当前作品不一致，已保留当前值")
+        }
+        if !result.origin.isEmpty {
+            let state = result.cached ? "本地缓存（60 秒内）" : (result.refreshed ? "手动刷新" : "本次请求")
+            report.notes.append(result.origin + " · " + state)
+        }
+        if let message = result.message {
+            report.notes.append(message)
+        } else if !result.origin.isEmpty && result.counts["play"] == nil {
+            report.notes.append(result.origin + " 未提供播放量")
+        } else if result.counts["play"] == 0 {
+            report.notes.append(result.origin + " 返回播放量 0，未确认实际播放次数")
+        }
+        return report
+    }
+}
+
+struct WorkResult {
+    var counts: [String: Int] = [:]
+    var videos: [WorkAPI.Video] = []
+    var message: String?
+    var builtIn = false
+    var origin = ""
+    var playOrigin: String?
+    var cached = false
+    var refreshed = false
+}
+
+@MainActor
+enum WorkCache {
+    struct Key: Hashable {
+        let generation: Int
+        let id: String
+        let kind: String
+        let configuration: Int
+    }
+    private static var entries: [Key: (Date, WorkResult)] = [:]
+    private struct Flight {
+        let token: UUID
+        let refresh: Bool
+        let task: Task<WorkResult, Never>
+    }
+    private static var running: [Key: Flight] = [:]
+
+    static func get(_ key: Key, refresh: Bool, make: @escaping @MainActor () async -> WorkResult) async -> WorkResult {
+        entries = entries.filter { $0.value.0 > Date() }
+        if refresh { entries[key] = nil }
+        if let existing = running[key], !refresh || existing.refresh { return await existing.task.value }
+        if !refresh, var hit = entries[key]?.1 {
+            hit.cached = true
+            hit.refreshed = false
+            return hit
+        }
+        let task = Task {
+            var result = await make()
+            result.refreshed = refresh
+            return result
+        }
+        let token = UUID()
+        running[key] = Flight(token: token, refresh: refresh, task: task)
+        let result = await task.value
+        guard running[key]?.token == token else { return result }
+        running[key] = nil
+        if result.message == nil && (!result.counts.isEmpty || !result.videos.isEmpty) {
+            if entries.count >= 48, let first = entries.min(by: { $0.value.0 < $1.value.0 })?.key {
+                entries[first] = nil
+            }
+            entries[key] = (Date().addingTimeInterval(60), result)
+        }
         return result
     }
 }

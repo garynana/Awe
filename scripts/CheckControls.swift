@@ -4,7 +4,7 @@ import CoreGraphics
 
 @main
 struct CheckControls {
-    static func main() throws {
+    @MainActor static func main() async throws {
         for box in [CGRect(x: 0, y: 0, width: 390, height: 844), CGRect(x: 12, y: 8, width: 800, height: 390)] {
             for mode in TapLayout.allCases {
                 for x in [-1,0,1] {
@@ -76,12 +76,6 @@ struct CheckControls {
         precondition(galleryActions.filter { $0 == .save }.count == 1)
         precondition(!WheelAction.choices(gallery: false).contains(.movie))
         precondition(!WheelAction.choices(gallery: false).contains(.picture))
-        var query = WorkAPI.TikQuery()
-        precondition(query.begin(0))
-        precondition(!query.begin(0))
-        precondition(query.begin(1))
-        precondition(!query.begin(1))
-        print("Gallery wheel and automatic TikHub request checks passed")
         print("Wheel action checks passed")
         for mode in PlaybackMode.allCases {
             for clean in [false, true] {
@@ -141,5 +135,54 @@ struct CheckControls {
         precondition((try? payload(#"{"data":{"aweme_id":"99"}}"#)) == nil)
         precondition((try? WorkAPI.videos(["url":"file:///tmp/a"])) == nil)
         print("Work API checks passed")
+        try await checkStatistics()
+    }
+
+    @MainActor private static func checkStatistics() async throws {
+        // Reconstructed fixtures from device observations, not raw provider responses.
+        let id = "7725045107292532453", second = "7722057894321092581"
+        let bytes = Data(#"{"code":200,"data":{"status_code":0,"statistics_list":[{"aweme_id":"7725045107292532453","share_count":399,"digg_count":432048,"collect_count":5460,"comment_count":6891,"play_count":6491023,"download_count":18}]}}"#.utf8)
+        let local = ["share":74000, "digg":431000, "collect":5460, "comment":6891, "play":0]
+        let parsed = try WorkAPI.counts(WorkAPI.payload(bytes, id: id), canonicalOnly: true)
+        let result = WorkResult(counts: parsed, origin: "TikHub")
+        func fields(_ values: [String:Int], _ source: WorkResult) -> [String:String] {
+            Dictionary(uniqueKeysWithValues: WorkAPI.report(current: values, result: source).metrics)
+        }
+        let first = fields(local, result)
+        precondition(first["分享量"] == "74000" && first["点赞量"] == "431000")
+        precondition(first["播放量"] == "6491023" && first["下载量"] == "18")
+        precondition(WorkAPI.report(current: local, result: result).notes.contains { $0.contains("分享量") && $0.contains("不一致") })
+        precondition((try? WorkAPI.payload(bytes, id: second)) == nil)
+        let zero = Data(#"{"data":{"aweme_id":7722057894321092581,"play_count":0,"share_count":-1,"download_count":false}}"#.utf8)
+        let validZero = try WorkAPI.counts(WorkAPI.payload(zero, id: second))
+        precondition(validZero == ["play":0])
+        precondition(fields(["play":21], WorkResult(counts: validZero, origin: "TikHub"))["播放量"] == "21")
+        precondition((try? WorkAPI.counts(["share":399], canonicalOnly: true)) == nil)
+        let mismatch = Data(#"{"data":{"aweme_id":"99","statistics_list":[{"aweme_id":"7725045107292532453","share_count":399}]}}"#.utf8)
+        precondition((try? WorkAPI.payload(mismatch, id: id)) == nil)
+        precondition(fields([:], WorkResult(counts: validZero, origin: "自定义接口"))["播放量"] == "0")
+        let current = ["digg":1629606, "share":122264, "comment":9001, "collect":46815, "play":0]
+        let failed = WorkResult(message: "HTTP 503", origin: "TikHub")
+        let fallback = fields(current, failed)
+        precondition(fallback["播放量"] == "未提供" && fallback["分享量"] == "122264")
+        precondition(fields(["share":0], result)["分享量"] == "0")
+        precondition(fields([:], result)["分享量"] == "399")
+        for status in [401, 429, 503] {
+            precondition((try? WorkAPI.validate(status: status)) == nil)
+        }
+        try WorkAPI.validate(status: 200)
+        let key = WorkCache.Key(generation: 0, id: id, kind: "TikHub", configuration: 1)
+        let other = WorkCache.Key(generation: 0, id: id, kind: "自定义接口", configuration: 1)
+        let initial = await WorkCache.get(key, refresh: false) { result }
+        let cached = await WorkCache.get(key, refresh: false) { fatalError("expected hit") }
+        precondition(!initial.cached && cached.cached && fields(["share":390], cached)["分享量"] == "390")
+        let separate = await WorkCache.get(other, refresh: false) { WorkResult(counts: ["play":17]) }
+        precondition(!separate.cached && separate.counts["play"] == 17)
+        let fresh = await WorkCache.get(key, refresh: true) { WorkResult(counts: ["play":15]) }
+        precondition(fresh.refreshed && !fresh.cached && fresh.counts["play"] == 15)
+        _ = await WorkCache.get(key, refresh: true) { failed }
+        let afterFailure = await WorkCache.get(key, refresh: false) { result }
+        precondition(!afterFailure.cached && afterFailure.counts["play"] == 6491023)
+        print("Work sources, missing values and refresh checks passed")
     }
 }

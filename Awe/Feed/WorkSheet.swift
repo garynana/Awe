@@ -9,25 +9,8 @@ struct WheelRequest: Identifiable {
     let post: Post
 }
 
-private struct WorkResult {
-    var counts: [String: Int] = [:]
-    var videos: [WorkAPI.Video] = []
-    var message: String?
-    var builtIn = false
-    var origin = "当前作品自带数据"
-}
-
 @MainActor
-private enum WorkCache {
-    struct Key: Hashable {
-        let generation: Int
-        let id: String
-        let kind: String
-        let configuration: Int
-    }
-    private static var entries: [Key: (Date, WorkResult)] = [:]
-    private static var running: [Key: Task<WorkResult, Never>] = [:]
-
+private enum WorkDownloads {
     private struct MediaKey: Hashable {
         let account: Int
         let url: URL
@@ -52,25 +35,6 @@ private enum WorkCache {
         return file
     }
 
-    static func get(_ key: Key, refresh: Bool, make: @escaping @MainActor () async -> WorkResult) async -> WorkResult {
-        entries = entries.filter { $0.value.0 > Date() }
-        if let existing = running[key] { return await existing.value }
-        if !refresh, var hit = entries[key]?.1 {
-            hit.origin += " · 缓存"
-            return hit
-        }
-        let task = Task { await make() }
-        running[key] = task
-        let result = await task.value
-        running[key] = nil
-        if !result.counts.isEmpty || !result.videos.isEmpty {
-            if entries.count >= 48, let first = entries.min(by: { $0.value.0 < $1.value.0 })?.key {
-                entries[first] = nil
-            }
-            entries[key] = (Date().addingTimeInterval(60), result)
-        }
-        return result
-    }
 }
 
 struct WorkSheet: View {
@@ -79,33 +43,43 @@ struct WorkSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(Router.self) private var router
     @AppStorage("api.source") private var source = MetricSource.local
-    @State private var origin = "当前作品自带数据"
-    @State private var tikQuery = WorkAPI.TikQuery()
+    @State private var snapshot = WorkResult()
+    @State private var activeLoad = UUID()
     @State private var builtIn = false
     @AppStorage("api.stats") private var stats = ""
     @AppStorage("api.download") private var download = ""
     @State private var place: String?
-    @State private var counts: [String: Int] = [:]
     @State private var videos: [WorkAPI.Video] = []
     @State private var message: String?
     @State private var loading = true
     @State private var showSettings = false
     @State private var retry = 0
+    @State private var completed: Query?
+    @State private var completedKey: WorkCache.Key?
     private var post: Post { request.post }
     private var isInfo: Bool { request.action == .info }
 
-    private var metrics: [(String, String)] {
+    private var report: WorkAPI.Report {
         let r = Reactions.of(post)
-        let plays = counts["play"] ?? post.playCount
-        let recommended = counts["recommend"] ?? post.recommendCount
-        let downloaded = counts["download"] ?? post.downloadCount
-        return [("播放量", plays.map { String($0) } ?? "未提供"),
-                ("点赞量", String(counts["digg"] ?? r.likes)),
-                ("推荐量", recommended.map { String($0) } ?? "未提供"),
-                ("分享量", String(counts["share"] ?? post.shares)),
-                ("评论量", String(counts["comment"] ?? r.comments)),
-                ("收藏量", String(counts["collect"] ?? r.collects)),
-                ("下载量", downloaded.map { String($0) } ?? "未提供")]
+        var current = ["digg": r.likes, "comment": r.comments, "collect": r.collects, "share": post.shares]
+        for key in post.missingStatistics where current[key] == 0 { current[key] = nil }
+        current["play"] = post.playCount
+        current["recommend"] = post.recommendCount
+        current["download"] = post.downloadCount
+        return WorkAPI.report(current: current, result: snapshot)
+    }
+
+
+    private struct Query: Equatable {
+        let request: UUID
+        let generation: Int
+        let source: MetricSource
+        let configuration: String
+        let retry: Int
+    }
+    private var query: Query {
+        Query(request: request.id, generation: AweClient.shared.generation, source: isInfo ? source : .local,
+              configuration: isInfo ? (source == .custom ? stats : "") : download, retry: retry)
     }
 
     var body: some View {
@@ -125,12 +99,15 @@ struct WorkSheet: View {
                 panel.presentationDetents([.medium, .large])
             }
         }
-        .sheet(isPresented: $showSettings, onDismiss: { retry += 1 }) {
+        .sheet(isPresented: $showSettings) {
             NavigationStack { WheelSettings().toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { showSettings = false } }
             } }
         }
-        .task(id: retry) { await load() }
+        .task(id: showSettings ? nil : query) {
+            guard !showSettings else { return }
+            await load()
+        }
         .task(id: post.id) { if isInfo { place = await Places.find(post) } }
     }
 
@@ -156,14 +133,18 @@ struct WorkSheet: View {
     private func copyAll() {
         let header = [post.author.name, "抖音号 " + authorHandle, "UID " + authorUID,
                       post.caption, "作品 ID " + post.id, linkText]
-        let numbers = (metrics + facts).map { "\($0.0) \($0.1)" }
-        UIPasteboard.general.string = (header + numbers).joined(separator: "\n")
+        let summary = report
+        let numbers = (summary.metrics + facts).map { "\($0.0) \($0.1)" }
+        UIPasteboard.general.string = (header + numbers + summary.notes).joined(separator: "\n")
         dismiss()
         router.say("已复制作品数据")
     }
 
     private var card: some View {
-        VStack(spacing: 12) {
+        let summary = report
+        let metrics = summary.metrics
+        let notes = summary.notes.joined(separator: "\n")
+        return VStack(spacing: 12) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(alignment: .center, spacing: 12) {
@@ -203,7 +184,7 @@ struct WorkSheet: View {
                             LabeledContent(facts[i].0, value: facts[i].1)
                         }
                     }.contentFont(13, fallback: .footnote).monospacedDigit().padding(.horizontal, 4)
-                    Text(message ?? origin).contentFont(12, fallback: .caption).foregroundStyle(.secondary)
+                    Text(notes).contentFont(12, fallback: .caption).foregroundStyle(.secondary)
                 }
             }.scrollIndicators(.hidden)
             HStack(spacing: 10) {
@@ -270,7 +251,10 @@ struct WorkSheet: View {
     }
 
     private var panel: some View {
-        NavigationStack {
+        let summary = report
+        let metrics = summary.metrics
+        let notes = summary.notes.joined(separator: "\n")
+        return NavigationStack {
             List {
                 Section {
                     Text(post.author.name).contentFont(17, fallback: .headline)
@@ -282,19 +266,20 @@ struct WorkSheet: View {
                         ForEach(metrics.indices, id: \.self) { i in
                             LabeledContent(metrics[i].0, value: metrics[i].1).monospacedDigit()
                         }
+                        Button("刷新数据") { retry += 1 }.disabled(loading)
                         Button("复制作品数据", systemImage: "doc.on.doc", action: copyAll).disabled(loading)
                     } footer: {
-                        Text(origin)
+                        Text(notes)
                     }
                 }
                 if loading { HStack { ProgressView(); Text("正在请求接口") } }
-                if let message {
+                if !isInfo, let message {
                     Text(message).contentFont(13, fallback: .footnote).foregroundStyle(.secondary)
                     if !loading {
                         Button("重新请求") { retry += 1 }
                     }
                 }
-                NavigationLink("轮盘与接口设置") { WheelSettings() }
+                Button("轮盘与接口设置") { showSettings = true }
             }
             .scrollContentBackground(popup ? .hidden : .visible)
             .toolbarBackground(popup ? .hidden : .automatic, for: .navigationBar)
@@ -305,29 +290,38 @@ struct WorkSheet: View {
     }
 
     private func load() async {
-        let selected = source
-        if isInfo && selected == .tik {
-            guard tikQuery.begin(retry) else { return }
-        }
+        let input = query
+        let template = input.configuration.trimmingCharacters(in: .whitespacesAndNewlines)
+        let credential = input.source == .tik ? TikKey.load() : nil
+        let key = WorkCache.Key(generation: input.generation, id: post.id,
+                                kind: isInfo ? input.source.rawValue : "download",
+                                configuration: credential?.hashValue ?? template.hashValue)
+        guard completed != input || completedKey != key else { return }
+        let refresh = input.retry > 0 && completedKey == key
+        completed = nil
+        let token = UUID()
+        activeLoad = token
         loading = true
-        defer { loading = false }
-        let template = (isInfo ? stats : download).trimmingCharacters(in: .whitespacesAndNewlines)
-        let key = WorkCache.Key(generation: AweClient.shared.generation, id: post.id,
-                                kind: isInfo ? selected.rawValue : "download",
-                                configuration: isInfo && selected == .tik ? TikKey.load()?.hashValue ?? 0 : template.hashValue)
-        let result = await WorkCache.get(key, refresh: retry > 0) {
-            await fetch(selected, template: template)
+        snapshot = WorkResult()
+        message = nil
+        videos = []
+        builtIn = false
+        defer { if activeLoad == token { loading = false } }
+        let result = await WorkCache.get(key, refresh: refresh) {
+            await fetch(input.source, template: template, credential: credential)
         }
-        guard key.generation == AweClient.shared.generation else { return }
-        counts = result.counts
+        guard !Task.isCancelled, activeLoad == token, query == input else { return }
+        completed = input
+        completedKey = key
+        snapshot = result
         videos = result.videos
         message = result.message
-        origin = result.origin
         builtIn = result.builtIn
     }
 
-    private func fetch(_ selected: MetricSource, template: String) async -> WorkResult {
+    private func fetch(_ selected: MetricSource, template: String, credential: String?) async -> WorkResult {
         var result = WorkResult()
+        result.origin = selected == .local ? "Awe 作品详情" : selected.rawValue
         if !isInfo && template.isEmpty {
             result.builtIn = true
             result.message = "内置保存使用本机缓存或作品播放源，无需解析服务。"
@@ -338,20 +332,17 @@ struct WorkSheet: View {
                 let detail = try await AweClient.shared.post(post.id)
                 guard detail.id == post.id else { throw WorkAPI.Failure("作品不匹配") }
                 result.counts = ["digg": detail.likes, "collect": detail.collects, "comment": detail.comments, "share": detail.shares]
-                result.counts["play"] = detail.playCount
+                for key in detail.missingStatistics { result.counts[key] = nil }
+                result.counts["play"] = detail.playCount.flatMap { $0 > 0 ? $0 : nil }
                 result.counts["recommend"] = detail.recommendCount
                 result.counts["download"] = detail.downloadCount
-                result.origin = "Awe 作品详情 · 缺项用当前作品数据补齐"
             } catch { result.message = "详情暂时不可用，已保留当前作品数据。" }
-            if !Task.isCancelled, (result.counts["play"] ?? 0) == 0 {
-                if let n = post.playCount, n > 0 {
+            if !Task.isCancelled, result.counts["play"] == nil, (post.playCount ?? 0) <= 0 {
+                if let n = await AweClient.shared.supplementaryPlays(post), n > 0 {
                     result.counts["play"] = n
-                    result.origin = "播放量来自当前作品"
-                } else if let n = await AweClient.shared.supplementaryPlays(post) {
-                    result.counts["play"] = n
-                    result.origin = "播放量来自单作品元数据"
-                } else if (result.counts["play"] ?? post.playCount) == nil {
-                    result.message = "内置来源未返回播放量，可在轮盘设置中选择其他来源。"
+                    result.playOrigin = "单作品元数据"
+                } else if result.message == nil {
+                    result.message = "内置来源未提供可确认的播放量。"
                 }
             }
             return result
@@ -359,8 +350,7 @@ struct WorkSheet: View {
         do {
             var request: URLRequest
             if isInfo && selected == .tik {
-                guard let key = TikKey.load(), !key.isEmpty else { throw WorkAPI.Failure("请先在轮盘设置中配置 TikHub Key。") }
-                result.origin = "正在获取 TikHub 数据"
+                guard let key = credential, !key.isEmpty else { throw WorkAPI.Failure("请先在轮盘设置中配置 TikHub Key。") }
                 let url = try WorkAPI.endpoint("https://api.tikhub.io/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids={id}", id: post.id, link: post.webURL)
                 request = URLRequest(url: url)
                 request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
@@ -374,9 +364,7 @@ struct WorkSheet: View {
             try Self.validate(response)
             let obj = try WorkAPI.payload(data, id: post.id)
             if isInfo {
-                result.counts = try WorkAPI.counts(obj)
-                result.origin = selected.rawValue + " · 缺项用当前作品数据补齐"
-                if result.counts["play"] == nil { result.message = "接口未提供播放量，已尝试使用作品自带数据。" }
+                result.counts = try WorkAPI.counts(obj, canonicalOnly: selected == .tik)
             }
             else { result.videos = try WorkAPI.videos(obj) }
         } catch {
@@ -396,9 +384,7 @@ struct WorkSheet: View {
     }
 
     private static func validate(_ response: URLResponse) throws {
-        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-            throw WorkAPI.Failure("服务器未返回有效结果，请检查接口地址。")
-        }
+        try WorkAPI.validate(status: (response as? HTTPURLResponse)?.statusCode)
     }
 
     private func save(_ item: WorkAPI.Video) async {
@@ -408,7 +394,7 @@ struct WorkSheet: View {
             return
         }
         do {
-            let target = try await WorkCache.video(item.url) {
+            let target = try await WorkDownloads.video(item.url) {
                 let session = Self.session()
                 defer { session.invalidateAndCancel() }
                 let (file, response) = try await session.download(from: item.url, delegate: MediaTransfer(httpsOnly: true, report: job.transfer("下载 · " + item.level)))

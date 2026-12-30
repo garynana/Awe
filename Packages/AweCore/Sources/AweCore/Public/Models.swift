@@ -102,6 +102,8 @@ public struct Post: Identifiable, Hashable, Sendable {
     public var downloadCount: Int? { raw.stats.download.flatMap { $0 >= 0 ? $0 : nil } }
     public var playCount: Int? { raw.stats.play.flatMap { $0 >= 0 ? $0 : nil } }
     public var shares: Int { raw.stats.share }
+    /// Web feed fields absent before the compact bar's zero fallback.
+    public var missingStatistics: [String] { raw.stats.missing ?? [] }
     public var isLiked: Bool { (raw.userDigged ?? 0) > 0 }
     public var isCollected: Bool { (raw.isCollect ?? 0) > 0 }
     public var music: String { raw.music }

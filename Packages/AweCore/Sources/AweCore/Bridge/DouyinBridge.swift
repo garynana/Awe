@@ -121,7 +121,7 @@ struct DYAweme: Identifiable, Codable, Equatable, Sendable {
     }
 
     struct Author: Codable, Hashable { let name: String; let avatar: String?; let secUid: String?; var uid: String? = nil; var follow: Int? = nil; var follower: Int? = nil; var handle: String? = nil }
-    struct Stats: Codable, Equatable { let digg: Int; let comment: Int; let collect: Int; let share: Int; var play: Int? = nil; var recommend: Int? = nil; var download: Int? = nil }
+    struct Stats: Codable, Equatable { let digg: Int; let comment: Int; let collect: Int; let share: Int; var play: Int? = nil; var recommend: Int? = nil; var download: Int? = nil; var missing: [String]? = nil }
 
     /// 视频画面高宽比，不是界面方向。界面布局看容器尺寸 / size class。
     var isTallFrame: Bool { height > width * 1.05 }
@@ -1316,9 +1316,17 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         publicationCityCode: typeof a.city === 'string' ? a.city : Number.isSafeInteger(a.city) ? String(a.city) : null,
         publicationCountry: a.region == null ? null : typeof a.region === 'string' ? a.region : '?',
         aiDeclaration: a.risk_infos && typeof a.risk_infos.content === 'string' && /(?:\bAI\b|人工智能)/i.test(a.risk_infos.content) ? (a.risk_infos.content.trim() || null) : null,
-        stats: { digg: st.digg_count || 0, comment: st.comment_count || 0, collect: st.collect_count || 0, share: st.share_count || 0, play: st.play_count == null ? null : Number(st.play_count),
-          recommend: st.recommend_count == null ? null : Number(st.recommend_count),
-          download: st.download_count == null ? null : Number(st.download_count) },
+        stats: (() => {
+          const result = { missing: [] };
+          for (const key of ['digg', 'comment', 'collect', 'share', 'play', 'recommend', 'download']) {
+            const raw = st[key + '_count'];
+            const n = typeof raw === 'string' && /^[0-9]+$/.test(raw) ? Number(raw) : raw;
+            const known = Number.isSafeInteger(n) && n >= 0 && (key !== 'play' || n > 0);
+            if (!known) result.missing.push(key);
+            result[key] = known ? n : (['digg', 'comment', 'collect', 'share'].includes(key) ? 0 : null);
+          }
+          return result;
+        })(),
         music: (a.music && a.music.title) || '',
         shortShare: [a.short_url, a.share_info?.short_url, a.shareInfo?.shortUrl, a.share_url, a.shareUrl, a.share_info?.share_url, a.share_info?.share_desc, a.share_info?.share_title, a.shareInfo?.shareUrl, a.shareInfo?.shareDesc].find(v => typeof v === 'string' && v.includes('https://v.douyin.com/')) || null,
         musicURL: galleryMusic(a),
