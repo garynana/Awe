@@ -130,7 +130,6 @@ struct PostPanel: View {
     @State private var target: (thread: Comment, reply: Comment?)?
     @State private var isSending = false
     @State private var picture: Comment.Picture?
-    @AppStorage("comments.size") private var mediaSize = CommentSize.medium
 
     private func gallery(_ first: Comment.Picture) -> [Comment.Picture] {
         var seen = Set<Comment.Picture>()
@@ -273,19 +272,20 @@ struct PostPanel: View {
                 .font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
                 if !c.text.isEmpty { RichText(c.text, topics: true).contentFont(15, fallback: .system(size: 15)).fixedSize(horizontal: false, vertical: true) }
                 if !c.pictures.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                      HStack(spacing: 6) {
-                        ForEach(Array(c.pictures.enumerated()), id: \.offset) { _, p in
-                            Button { picture = p } label: {
+                    HStack(spacing: 6) {
+                        ForEach(c.pictures, id: \.self) { p in
+                            Button {
+                                var t = Transaction()
+                                t.disablesAnimations = true
+                                withTransaction(t) { picture = p }
+                            } label: {
                                 RemoteImage(url: p.thumb, pixels: 400)
-                                    .frame(width: mediaSize.height * min(max(CGFloat(p.aspect), 0.65), 1.5), height: mediaSize.height)
+                                    .frame(width: min(max(120 * p.aspect, 70), 180), height: 120)
                                     .clipShape(.rect(cornerRadius: 10))
                             }
                             .buttonStyle(.plain)
                         }
-                      }
                     }
-                    .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
                     .padding(.top, 2)
                 }
                 HStack(spacing: 12) {

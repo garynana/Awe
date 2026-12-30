@@ -21,6 +21,34 @@ extension View {
     }
 }
 
+// Local UIKit recognition avoids translating the bar through the feed coordinate space.
+struct AvatarTouch: UIViewRepresentable {
+    let tap: () -> Void
+    let hold: () -> Void
+
+    final class Target: UIView {
+        var actions: AvatarTouch?
+        @objc func tapped() { actions?.tap() }
+        @objc func pressed(_ g: UILongPressGestureRecognizer) {
+            if g.state == .began { actions?.hold() }
+        }
+    }
+
+    func makeUIView(context: Context) -> Target {
+        let view = Target()
+        let press = UILongPressGestureRecognizer(target: view, action: #selector(Target.pressed(_:)))
+        press.minimumPressDuration = 0.30
+        press.allowableMovement = 8
+        let single = UITapGestureRecognizer(target: view, action: #selector(Target.tapped))
+        single.require(toFail: press)
+        view.addGestureRecognizer(press)
+        view.addGestureRecognizer(single)
+        return view
+    }
+
+    func updateUIView(_ view: Target, context: Context) { view.actions = self }
+}
+
 struct SpeedHold: UIGestureRecognizerRepresentable {
     let pool: PlayerPool
     @Binding var locks: Bool
@@ -30,7 +58,10 @@ struct SpeedHold: UIGestureRecognizerRepresentable {
     let copyAt: (CGPoint) -> Bool
     let allows: () -> Bool
 
-    final class Coordinator {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            !(touch.view is AvatarTouch.Target)
+        }
         enum Mode { case none, pending, speed, wheel }
         var mode = Mode.none
         var origin = CGPoint.zero
@@ -45,6 +76,7 @@ struct SpeedHold: UIGestureRecognizerRepresentable {
     func makeUIGestureRecognizer(context: Context) -> UILongPressGestureRecognizer {
         let g = UILongPressGestureRecognizer()
         g.minimumPressDuration = 0.30
+        g.delegate = context.coordinator
         return g
     }
 

@@ -24,6 +24,7 @@ struct GlassBar: View {
     /// 外面已经有玻璃了（宽屏上和面板共用一块），自己就不再垫
     var hasGlass = true
     var folded = false
+    var collapseAvatar: (() -> Void)? = nil
     /// 按住倍速时已经滑到锁定的位置
     var locksSpeed = false
     @Binding var scrub: Double?
@@ -61,9 +62,22 @@ struct GlassBar: View {
                     .transition(.blurReplace)
             } else {
                 HStack(spacing: 11) {
-                    Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: 36).copySpot(.avatar) }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(post.author.name)的主页")
+                    if let collapseAvatar {
+                        Avatar(url: post.author.avatar, size: 36)
+                            .overlay {
+                                AvatarTouch(tap: { router.open(.author(post.author)) }, hold: collapseAvatar)
+                                    .frame(width: 44, height: 44)
+                            }
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(post.author.name)的主页")
+                            .accessibilityAddTraits(.isButton)
+                            .accessibilityAction { router.open(.author(post.author)) }
+                            .accessibilityAction(named: "收起底栏", collapseAvatar)
+                    } else {
+                        Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: 36).copySpot(.avatar) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(post.author.name)的主页")
+                    }
                     VStack(alignment: .leading, spacing: 1) {
                         HStack(alignment: .firstTextBaseline, spacing: 5) {
                             Text(post.author.name).contentFont(16, fallback: .callout.weight(.semibold))
@@ -150,7 +164,10 @@ struct GlassBar: View {
         .clipShape(.capsule)
         .contentShape(.capsule)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
-        .onTapGesture { if clean == nil { open() } }
+         .onTapGesture(coordinateSpace: .local) { point in
+            if collapseAvatar != nil && point.x <= 49 { return }
+            if clean == nil { open() }
+        }
         .highPriorityGesture(drag, isEnabled: clean?.isZoomed != true)
         .glassEffect(hasGlass ? .regular : .identity, in: .capsule)
         .animation(.smooth(duration: 0.28), value: post.id)

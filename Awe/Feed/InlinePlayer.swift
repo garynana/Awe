@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import SwiftUI
 import AVFoundation
+import Combine
 import AweCore
 
 private final class MiniSurface: UIView {
@@ -8,7 +9,11 @@ private final class MiniSurface: UIView {
 }
 private struct MiniVideo: UIViewRepresentable {
     let player: AVPlayer?
-    func makeUIView(context: Context) -> MiniSurface { MiniSurface() }
+    func makeUIView(context: Context) -> MiniSurface {
+        let view = MiniSurface()
+        (view.layer as? AVPlayerLayer)?.videoGravity = .resizeAspect
+        return view
+    }
     func updateUIView(_ view: MiniSurface, context: Context) {
         (view.layer as? AVPlayerLayer)?.player = player
     }
@@ -18,14 +23,35 @@ struct InlinePlayer: View {
     let feed: FeedModel
     @Environment(Router.self) private var router
     @Environment(\.scenePhase) private var scene
+    @State private var presentation = CGSize.zero
     @State private var left = false
+
+    private func dimensions(in area: CGSize) -> CGSize {
+        let source = CGFloat(feed.current?.aspect ?? 1)
+        let ratio = presentation.width > 0 && presentation.height > 0
+            ? presentation.width / presentation.height : source
+        let aspect = ratio.isFinite && ratio > 0 ? ratio : 1
+        let width = min(190, area.width * 0.44, area.height * 0.6 * aspect)
+        return CGSize(width: width, height: width / aspect)
+    }
+
+    private func sizes(_ player: AVPlayer?) -> AnyPublisher<CGSize, Never> {
+        guard let player else { return Just(CGSize.zero).eraseToAnyPublisher() }
+        return player.publisher(for: \.currentItem)
+            .map { item -> AnyPublisher<CGSize, Never> in
+                guard let item else { return Just(CGSize.zero).eraseToAnyPublisher() }
+                return item.publisher(for: \.presentationSize).eraseToAnyPublisher()
+            }
+            .switchToLatest().removeDuplicates()
+            .receive(on: DispatchQueue.main).eraseToAnyPublisher()
+    }
     @State private var fraction: CGFloat = 0.85
     @GestureState private var drag = CGSize.zero
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(190, geo.size.width * 0.44)
-            let height = min(width * 1.55, geo.size.height * 0.6)
+            let size = dimensions(in: geo.size)
+            let width = size.width, height = size.height
             let room = max(1, geo.size.height - height - 20)
             let x = left ? width / 2 + 10 : geo.size.width - width / 2 - 10
             let y = height / 2 + 10 + fraction * room
@@ -48,6 +74,9 @@ struct InlinePlayer: View {
                     left = x + v.translation.width < geo.size.width / 2
                     fraction = min(1, max(0, fraction + v.translation.height / room))
                 })
+        }
+        .onReceive(sizes(feed.pool.floatingPlayer)) { value in
+            if value != presentation { presentation = value }
         }
         .onChange(of: scene) { _, phase in
             guard router.mini === feed else { return }

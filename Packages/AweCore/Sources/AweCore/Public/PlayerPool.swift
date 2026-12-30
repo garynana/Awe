@@ -54,7 +54,9 @@ public final class PlayerPool {
     }
 
     public let clock = PlaybackClock()
-    @ObservationIgnored public private(set) var currentID: String?
+    @ObservationIgnored public private(set) var currentID: String? {
+        didSet { if floating && currentID != oldValue { floatingRevision &+= 1 } }
+    }
     /// 播完一遍时调用。返回 true 表示外面已经处理（听抖音在用），否则往下走
     @ObservationIgnored public var onFinish: (() -> Bool)?
     /// 看视频时播完一遍：开了自动播放就翻下一条，返回 true 表示翻了，否则循环播放
@@ -122,7 +124,11 @@ public final class PlayerPool {
     @ObservationIgnored private var isCovered = false
     @ObservationIgnored private var suspended: Bool { isCovered && !listens && !floating }
     @ObservationIgnored public private(set) var floating = false
-    public var floatingPlayer: AVPlayer? { slot(currentID)?.player }
+    private var floatingRevision = 0
+    public var floatingPlayer: AVPlayer? {
+        _ = floatingRevision
+        return slot(currentID)?.player
+    }
 
     public func floatInApp(_ active: Bool) {
         let was = suspended
@@ -782,6 +788,7 @@ public final class PlayerPool {
         silence(s)
         next.isMuted = playbackMuted
         s.player = next
+        if floating { floatingRevision &+= 1 }
         s.sound = sound
         if let item = next.currentItem { install(item, in: s) }
         if playing { start(s) }

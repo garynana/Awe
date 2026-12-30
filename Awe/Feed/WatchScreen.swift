@@ -56,7 +56,6 @@ struct WatchScreen: View {
     @State private var folded = false
     @AppStorage("phone.fold") private var manual = true
     @State private var collapsedID: String?
-    @State private var phoneWidth: CGFloat = 0
     @GestureState private var barTouched = false
     @State private var barWake = 0
     @State private var wheelTouch = CGPoint.zero
@@ -145,8 +144,7 @@ struct WatchScreen: View {
                 if !model.posts.isEmpty {
                     HeartLayer(hearts: hearts)
                 }
-                router.visibleFeed = model
-            if isMain, router.stream == .nearby, Locator.shared.city == nil { CityMissing() } else { FeedPlaceholder(model: model) }
+                if isMain, router.stream == .nearby, Locator.shared.city == nil { CityMissing() } else { FeedPlaceholder(model: model) }
                 if fold == nil, let post = model.current {
                     let box = CGSize(width: width, height: full)
                     let media = FeedCell.mediaSize(post, in: box, strip: rail).width
@@ -183,33 +181,7 @@ struct WatchScreen: View {
                                 .matchedTransitionSource(id: "panel", in: glass)
                                 .transition(.blurReplace)
                         } else {
-                            let compact = manual && collapsedID == post.id && !isClean && !theater && phoneWidth > 0
-                            GlassBar(post: post, model: model, isCompact: theater && !isLive, clean: clean, hasGlass: false, folded: compact, locksSpeed: locksSpeed, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) {
-                                // 横着没有地方放评论
-                                guard !theater || isLive else { return }
-                                opened(post)
-                                // 面板还没长出来，玻璃条就先淡掉
-                                if post.live == nil { sheetHeight = full * Self.panelFraction }
-                            }
-                             .frame(width: clean?.width(post) ?? (compact ? phoneWidth : nil))
-                            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { if !compact && !isClean { phoneWidth = $0 } }
-                            .allowsHitTesting(!compact)
-                            .accessibilityHidden(compact)
-                            .frame(width: compact ? 54 : nil, alignment: .leading)
-                            .clipShape(.capsule)
-                            .glassEffect(.regular, in: .capsule)
-                            .overlay {
-                                if compact {
-                                    Button { collapsedID = nil } label: { Color.clear.frame(width: 54, height: 54).contentShape(.circle) }
-                                        .buttonStyle(.plain).accessibilityLabel("展开底栏")
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: isClean ? .center : .leading)
-                            .animation(.smooth(duration: 0.38), value: compact)
-                            .onChange(of: post.id) { collapsedID = nil }
-                            .onChange(of: manual) { collapsedID = nil }
-                            .matchedTransitionSource(id: "panel", in: glass)
-                            .transition(.blurReplace)
+                            phoneBar(post, theater: theater, isLive: isLive, full: full)
                         }
                     }
                     .animation(.smooth(duration: 0.25), value: post.id)
@@ -448,6 +420,7 @@ struct WatchScreen: View {
         }
         .task(id: "\(isFront)|\(ObjectIdentifier(model))|\(Locator.shared.city?.code ?? "")") {
             guard isFront else { return }
+            router.visibleFeed = model
             if isMain, router.stream == .nearby { await Locator.shared.locateIfNeeded() }
             await model.loadIfNeeded()
         }
@@ -538,6 +511,43 @@ struct WatchScreen: View {
         } else {
             dock(post, isOpen: isOpen, height: height)
         }
+    }
+
+    @ViewBuilder private func phoneBar(_ post: Post, theater: Bool, isLive: Bool, full: CGFloat) -> some View {
+        let enabled = manual && UIDevice.current.userInterfaceIdiom == .phone && !isClean && !theater
+        let compact = enabled && collapsedID == post.id
+        let collapse: (() -> Void)? = enabled ? {
+            guard model.current?.id == post.id, !showsPanel, scrub == nil else { return }
+            collapsedID = post.id
+        } : nil
+        GeometryReader { bar in
+            GlassBar(post: post, model: model, isCompact: theater && !isLive, clean: clean, hasGlass: false, folded: compact, collapseAvatar: collapse, locksSpeed: locksSpeed, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) {
+                // 横着没有地方放评论
+                guard !theater || isLive else { return }
+                opened(post)
+                // 面板还没长出来，玻璃条就先淡掉
+                if post.live == nil { sheetHeight = full * Self.panelFraction }
+            }
+            .frame(width: clean?.width(post) ?? bar.size.width, alignment: .leading)
+            .allowsHitTesting(!compact)
+            .accessibilityHidden(compact)
+            .frame(width: compact ? 54 : (clean?.width(post) ?? bar.size.width), alignment: .leading)
+            .clipShape(.capsule)
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+                if compact {
+                    Button { collapsedID = nil } label: { Color.clear.frame(width: 54, height: 54).contentShape(.circle) }
+                        .buttonStyle(.plain).accessibilityLabel("展开底栏")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: isClean ? .center : .leading)
+            .animation(.smooth(duration: 0.38), value: compact)
+        }
+        .frame(height: (theater && !isLive) || isClean ? 44 : 54)
+        .onChange(of: post.id) { collapsedID = nil }
+        .onChange(of: manual) { collapsedID = nil }
+        .matchedTransitionSource(id: "panel", in: glass)
+        .transition(.blurReplace)
     }
 
     private func dock(_ post: Post, isOpen: Bool, height: CGFloat) -> some View {
@@ -718,9 +728,6 @@ struct WatchScreen: View {
         if copyCaption, copyFrames[.caption]?.contains(p) == true {
             text = post.caption
             note = "已复制发布文案"
-        } else if UIDevice.current.userInterfaceIdiom == .phone, manual, copyFrames[.avatar]?.contains(p) == true {
-            collapsedID = post.id
-            return true
         } else if UIDevice.current.userInterfaceIdiom == .pad, copyAvatar, copyFrames[.avatar]?.contains(p) == true {
             guard let url = post.authorPage else { router.say("暂无作者主页链接"); return true }
             text = url.absoluteString
