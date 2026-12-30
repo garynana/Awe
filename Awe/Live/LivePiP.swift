@@ -62,7 +62,6 @@ final class LivePiP: NSObject, @MainActor AVPictureInPictureControllerDelegate, 
     }
     func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
         onPlay?(playing)
-        setPaused(!playing)
     }
     func pictureInPictureControllerTimeRangeForPlayback(_ controller: AVPictureInPictureController) -> CMTimeRange {
         CMTimeRange(start: .zero, duration: .positiveInfinity)

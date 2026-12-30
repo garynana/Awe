@@ -119,6 +119,7 @@ final class DYLiveFLV: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             }
             let since = heldAt.map { Date.now.timeIntervalSince($0) } ?? 0
             heldAt = nil
+            if audio.status == .failed { connect(); return }
             guard isPlaying else { return }
             // 短时间暂停直接从原时钟接着放；停得久了重新连，避免跳时间时视频等关键帧而声音先走造成不同步
             if since > 1.5 { connect(); return }
@@ -144,7 +145,7 @@ final class DYLiveFLV: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             if let held = heldAt {
                 let since = Date.now.timeIntervalSince(held)
                 heldAt = nil
-                if since > 1.5 {
+                if since > 1.5 || audio.status == .failed {
                     attempt = 0
                     skipped = 0
                     connect()

@@ -8,6 +8,7 @@ import Observation
 public final class LivePlayer {
     public private(set) var isWaiting = true
     public private(set) var error: String?
+    public private(set) var audioUnavailable = false
     /// 画面的真实尺寸，出第一帧之前是空的
     public private(set) var size: CGSize?
     /// 当前打开的房间，切房间、关闭时更新；供预览流移交给直播间判断
@@ -27,19 +28,28 @@ public final class LivePlayer {
         }
     }
 
-    public func open(_ room: LiveRoom, identity: LiveIdentity = .account) async {
+    public func open(_ room: LiveRoom, identity: LiveIdentity = .account, refresh: Bool = false) async {
         generation += 1
         let token = generation
         roomID = room.id
         self.identity = identity
+        audioUnavailable = false
         error = nil
         isWaiting = true
         do {
-            let r = try await AweClient.shared.resolve(room, identity: identity)
+            let r = try await AweClient.shared.resolve(room, identity: identity, refresh: refresh)
             try Task.checkCancellation()
             guard token == generation else { return }
             guard !r.streams.isEmpty else { throw AweError.failed("直播已结束") }
-            AudioSession.activate()
+            if !suspended {
+                let active = await AudioSession.reactivate()
+                try Task.checkCancellation()
+                guard token == generation else { return }
+                if !active {
+                    audioUnavailable = true
+                    suspended = true
+                }
+            }
             // 解析线路时也可能拔掉耳机，交接预览时沿用同一暂停状态。
             engine.open(r.streams, suspended: suspended)
         } catch is CancellationError {
@@ -56,25 +66,22 @@ public final class LivePlayer {
 
     /// 暂时停住，恢复时直接跳到最新的画面
     public func setSuspended(_ on: Bool) {
+        if !on { audioUnavailable = false }
         suspended = on
         engine.hold(on)
-    }
-    /// 暂停或音频打断后，先重新激活音频会话再恢复时钟。
-    public func resumeFromBackground() {
-        AudioSession.reactivate()
-        setSuspended(false)
     }
     /// 退到后台继续听声音：暂停视频解码
     public func enterBackgroundAudio() { engine.enterBackgroundAudio() }
     /// 回到前台：恢复画面，不盲目重连；只有被挂起较久或画面接不上时才重新拉流
-    public func resumeForeground(reactivateAudio: Bool = true) {
-        if reactivateAudio { AudioSession.reactivate() }
+    public func resumeForeground() {
+        audioUnavailable = false
         suspended = false
         engine.resumeForeground()
     }
     public func close() {
         generation += 1
         roomID = nil
+        audioUnavailable = false
         suspended = false
         engine.close()
         size = nil

@@ -139,6 +139,8 @@ private struct LivePage: View {
     @State private var activityOwner = UUID()
     private enum Pause { case interruption, manual, pip }
     @State private var pause: Pause?
+    @State private var audioRecovery: Task<Void, Never>?
+    @State private var pausedAt: ContinuousClock.Instant?
     private enum Background { case audioOnly, disconnected }
     @State private var background: Background?
     @State private var uiShown = false
@@ -232,7 +234,7 @@ private struct LivePage: View {
             .gesture(taps)
             .gesture(PokeGesture(space: .named("live")) { like(at: $0) })
             HeartLayer(hearts: hearts)
-            if pause == .manual, !chat.hasEnded, player.error == nil {
+            if pause != nil, !chat.hasEnded, player.error == nil {
                 Button("继续播放", systemImage: "play.fill", action: resumePlayback)
                     .buttonStyle(.glass).controlSize(.large).holdsTaps()
                     .position(x: p.media.midX, y: p.media.midY)
@@ -276,6 +278,7 @@ private struct LivePage: View {
             guard isCurrent else {
                 if visitingProfile { profileVisit = nil; player.setMuted(false) }
                 pause = nil
+                pausedAt = nil
                 background = nil
                 leave(keepPreview: false)
                 followState = .unknown
@@ -294,6 +297,7 @@ private struct LivePage: View {
             guard isCurrent, let visit = profileVisit, visit.roomID == room.id, visit.depth == depth else { return }
             profileVisit = nil
             player.setMuted(false)
+            if pause == .interruption, phase == .active { resumePlayback() }
             if visit.fromAudience, !chat.hasEnded { showsAudience = true }
             presentBackgroundActivity()
             Task { await refreshFollow() }
@@ -331,6 +335,9 @@ private struct LivePage: View {
         // 允许后台播放时，控制中心等短暂失活无需清空视频队列。
         .onChange(of: phase) { old, new in
             guard isCurrent, !visitingProfile else { return }
+            // 来电或其他 App 占用音频时，系统可能只发 began。回到直播间再尝试取得会话。
+            if new == .active, pause == .interruption { resumePlayback() }
+            if new != .active, !backgroundPlayback, !pip.active { cancelAudioRecovery() }
             if mode == .pip {
                 if new == .active, pip.active { restore() }
                 return
@@ -350,18 +357,19 @@ private struct LivePage: View {
             }
         }
         .onChange(of: chat.hasEnded) { _, ended in
-            if ended { showsAudience = false; restore(); LiveActivityController.shared.end(ifOwner: activityOwner) }
+            if ended {
+                cancelAudioRecovery()
+                showsAudience = false
+                restore()
+                LiveActivityController.shared.end(ifOwner: activityOwner)
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { note in
-            handleAudioInterruption(note)
+        .onChange(of: player.audioUnavailable, initial: true) { _, unavailable in
+            if isCurrent, unavailable, pause == nil { pausePlayback(.interruption) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
-            guard isCurrent else { return }
-            guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-            pausePlayback(.manual)
-        }
+        .onReceive(AudioSession.events, perform: handleAudio)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
-            guard isCurrent, backgroundPlayback else { return }
+            guard isCurrent, !visitingProfile, backgroundPlayback else { return }
             resumeFromBackgroundIfNeeded()
         }
     }
@@ -380,9 +388,7 @@ private struct LivePage: View {
 
     private func restore() {
         pip.reset()
-        if pause == .pip {
-            if phase == .active { resumePlayback() } else { pause = .manual }
-        }
+        if pause == .pip { pause = .manual }
         withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .normal }
     }
 
@@ -429,6 +435,7 @@ private struct LivePage: View {
             background = .audioOnly
             player.enterBackgroundAudio()
         } else {
+            cancelAudioRecovery()
             background = .disconnected
             connectToken += 1
             player.close(); chat.close()
@@ -437,6 +444,7 @@ private struct LivePage: View {
 
     /// 返回信息流时把预览交还给原来的播放器，锁屏上点关闭则一起停掉。
     private func leave(keepPreview: Bool = true) {
+        cancelAudioRecovery()
         entryTask?.cancel()
         entryTask = nil
         pip.reset()
@@ -451,34 +459,69 @@ private struct LivePage: View {
     private func resumeFromBackgroundIfNeeded() {
         guard background == .audioOnly, pause == nil else { return }
         background = nil
-        player.resumeForeground(reactivateAudio: false)
+        player.resumeForeground()
+    }
+
+    private func cancelAudioRecovery() {
+        audioRecovery?.cancel()
+        audioRecovery = nil
     }
 
     private func pausePlayback(_ reason: Pause) {
+        cancelAudioRecovery()
+        if pause == nil { pausedAt = .now }
         pause = reason
         player.setSuspended(true)
         if backgroundPlayback, !visitingProfile { LiveActivityController.shared.update(isPaused: true) }
     }
 
     private func resumePlayback() {
+        guard isCurrent, !visitingProfile, pause != nil, !chat.hasEnded, audioRecovery == nil,
+              phase == .active || backgroundPlayback || pip.active else { return }
+        audioRecovery = Task {
+            let active = await AudioSession.reactivate()
+            guard !Task.isCancelled else { return }
+            audioRecovery = nil
+            guard active, pause != nil, !chat.hasEnded else { return }
+            finishResuming()
+        }
+    }
+
+    private func finishResuming() {
+        let stale = pausedAt.map { $0.duration(to: .now) >= .seconds(10) } ?? false
+        pausedAt = nil
         pause = nil
         if background == .disconnected {
-            player.resumeFromBackground()
-            if phase == .active { reconnect() }
+            if UIApplication.shared.applicationState == .active { reconnect(refresh: stale) }
             return
         }
-        if background == .audioOnly, phase != .background {
+        if (stale || player.error != nil), !switching {
+            reconnect(refresh: true)
+            return
+        }
+        if background == .audioOnly, UIApplication.shared.applicationState != .background {
             background = nil
             player.resumeForeground()
         } else {
-            player.resumeFromBackground()
+            player.setSuspended(false)
         }
         if backgroundPlayback, !visitingProfile { LiveActivityController.shared.update(isPaused: false) }
     }
 
-    private func reconnect() {
-        background = nil
-        Task { await connect(identity) }
+    /// 长暂停后重新取线路和当前房间状态，继续使用用户选定的身份。
+    private func reconnect(refresh: Bool = false) {
+        guard isCurrent, !switching else { return }
+        if UIApplication.shared.applicationState != .background { background = nil }
+        entryTask?.cancel()
+        connectToken += 1
+        if refresh {
+            player.close()
+            chat.close()
+        }
+        entryTask = Task {
+            guard !Task.isCancelled else { return }
+            await connect(identity, refresh: refresh)
+        }
     }
 
     /// 单击清屏。双击和狂戳是点赞，由 PokeGesture 管，这里只是等一等别抢
@@ -493,15 +536,16 @@ private struct LivePage: View {
 
     private func openProfile(_ person: Author, fromAudience: Bool = false) {
         guard isCurrent, profileVisit == nil else { return }
+        cancelAudioRecovery()
         profileVisit = ProfileVisit(roomID: room.id, depth: router.path.count, fromAudience: fromAudience)
         player.setMuted(true)
         LiveActivityController.shared.end(ifOwner: activityOwner)
         router.open(.author(person))
     }
 
-    private func openStream(_ identity: LiveIdentity) async {
+    private func openStream(_ identity: LiveIdentity, refresh: Bool = false) async {
         if pause != nil { player.setSuspended(true) }
-        await player.open(room, identity: identity)
+        await player.open(room, identity: identity, refresh: refresh)
     }
 
     private func enter() async {
@@ -511,7 +555,7 @@ private struct LivePage: View {
         await connect(next)
     }
 
-    private func connect(_ next: LiveIdentity) async {
+    private func connect(_ next: LiveIdentity, refresh: Bool = false) async {
         connectToken += 1
         let token = connectToken
         followState = .unknown
@@ -521,7 +565,7 @@ private struct LivePage: View {
             await chat.open(room, identity: next)
         }
         if !(isSharedPlayer && player.isActive(for: room.id, identity: next)) {
-            await openStream(next)
+            await openStream(next, refresh: refresh)
         }
         guard token == connectToken, isCurrent, !Task.isCancelled else {
             chatTask.cancel()
@@ -529,7 +573,8 @@ private struct LivePage: View {
         }
         if backgroundPlayback {
             if background == .audioOnly { player.enterBackgroundAudio() }
-            presentBackgroundActivity()
+            if player.error != nil { LiveActivityController.shared.end(ifOwner: activityOwner) }
+            else { presentBackgroundActivity() }
         }
         await refreshFollow()
     }
@@ -580,7 +625,6 @@ private struct LivePage: View {
     private func presentBackgroundActivity() {
         guard backgroundPlayback, isCurrent, !visitingProfile, player.error == nil, !chat.hasEnded else { return }
         LiveActivityController.shared.present(owner: activityOwner, room: room, isPaused: pause != nil, onToggle: {
-            guard pause != .interruption else { return }
             if pause == nil { pausePlayback(.manual) } else { resumePlayback() }
         }, onClose: {
             leave(keepPreview: false)
@@ -588,16 +632,16 @@ private struct LivePage: View {
         })
     }
 
-    /// 电话/其他音频占用时先停住，结束后按系统建议自动恢复
-    private func handleAudioInterruption(_ note: Notification) {
-        guard isCurrent, let info = note.userInfo, let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
-        let type = AVAudioSession.InterruptionType(rawValue: raw)
-        if type == .began, pause == nil {
-            pausePlayback(.interruption)
-        } else if type == .ended, pause == .interruption {
-            let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            if options.contains(.shouldResume) { resumePlayback() }
-            else { pause = .manual }
+    private func handleAudio(_ event: AudioSession.Event) {
+        guard isCurrent, !chat.hasEnded else { return }
+        switch event {
+        case .outputLost:
+            pausePlayback(.manual)
+        case .interrupted:
+            if pause == nil { pausePlayback(.interruption) } else { cancelAudioRecovery() }
+        case .ended(let shouldResume):
+            guard pause == .interruption, shouldResume || phase == .active else { return }
+            resumePlayback()
         }
     }
 
@@ -609,12 +653,7 @@ private struct LivePage: View {
                 ContentUnavailableView("直播已结束", systemImage: "play.slash")
             } else if let e = player.error {
                 ContentUnavailableView { Label("无法播放", systemImage: "play.slash") } description: { Text(e) } actions: {
-                    Button("重试") {
-                        Task {
-                            await openStream(identity)
-                            if backgroundPlayback { presentBackgroundActivity() }
-                        }
-                    }.buttonStyle(.glass)
+                    Button("重试") { reconnect(refresh: true) }.buttonStyle(.glass)
                 }
             } else if player.isWaiting, pause == nil { ProgressView().controlSize(.large) }
             if flies, !isClear { FlyingChat(chat: chat, topInset: 64, right: 0) }
@@ -758,13 +797,7 @@ private struct LivePage: View {
                 if let likes = chat.likes { Text("本场获赞 \(likes.short)") }
                 Button("清屏", systemImage: "rectangle", action: clear)
                 Toggle("飞行弹幕", systemImage: "text.line.first.and.arrowtriangle.forward", isOn: $flies)
-                Button("重新连接", systemImage: "arrow.clockwise") {
-                    player.close()
-                    Task {
-                        await openStream(identity)
-                        if backgroundPlayback { presentBackgroundActivity() }
-                    }
-                }
+                Button("重新连接", systemImage: "arrow.clockwise") { reconnect(refresh: true) }
             }
             .modifier(Round())
         }

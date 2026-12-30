@@ -80,8 +80,8 @@ final class DYLiveGuestRuntime {
     }
 
     /// 游客身份解析直播间：使用游客数据仓里的隐藏 live.douyin.com 网页签名
-    func resolve(webRid: String) async -> LiveRoom? {
-        if let hit = resolvedRooms[webRid], Date.now.timeIntervalSince(hit.at) < roomTTL { return hit.room }
+    func resolve(webRid: String, refresh: Bool = false) async -> LiveRoom? {
+        if !refresh, let hit = resolvedRooms[webRid], Date.now.timeIntervalSince(hit.at) < roomTTL { return hit.room }
         await warmUp()
         guard let bridge else { return nil }
         let r = await bridge.fetchRoomDetail(webRid: webRid)

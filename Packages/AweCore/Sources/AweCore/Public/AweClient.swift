@@ -370,19 +370,22 @@ public final class AweClient {
     }
 
     /// 关注列表里的房间只有封面没有播放地址，点开时再取
-    public func resolve(_ room: LiveRoom, identity: LiveIdentity = .account) async throws -> LiveRoom {
+    public func resolve(_ room: LiveRoom, identity: LiveIdentity = .account, refresh: Bool = false) async throws -> LiveRoom {
         // 配置了独立游客身份时，游客直播间按游客数据仓重新解析线路，不复用账号列表里的流地址
         if identity == .guest, LiveGuest.shared.isConfigured {
-            guard let resolved = await DYLiveGuestRuntime.shared.resolve(webRid: room.webRid) else {
+            guard let resolved = await DYLiveGuestRuntime.shared.resolve(webRid: room.webRid, refresh: refresh) else {
                 throw AweError.failed("无法以游客身份进入直播间")
             }
             return resolved
         }
-        guard room.streams.isEmpty else { return room }
+        if !room.streams.isEmpty, !refresh || room.webRid.isEmpty { return room }
         let key = "\(identity.rawValue)|\(room.id)"
-        if let hit = resolvedLiveRooms[key], Date.now.timeIntervalSince(hit.at) < 120 { return hit.room }
+        if !refresh, let hit = resolvedLiveRooms[key], Date.now.timeIntervalSince(hit.at) < 120 { return hit.room }
         let r = await bridge.resolveFollowRoom(webRid: room.webRid)
-        guard let first = r.items.first else { throw AweError.failed("直播已结束") }
+        guard let first = r.items.first else {
+            if refresh, r.kind == .requestFailed, !room.streams.isEmpty { return room }
+            throw AweError.failed("直播已结束")
+        }
         let resolved = LiveRoom(first)
         resolvedLiveRooms[key] = (resolved, .now)
         return resolved
