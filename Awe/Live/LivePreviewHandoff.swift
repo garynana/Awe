@@ -18,6 +18,7 @@ final class LivePreviewHandoff: Hashable {
         self.pool = pool
     }
 
+    /// 转场中上一级只露出 FeedCell 已加载的封面，确认退出后才归还播放层。
     func finish() {
         pool?.finishLivePreviewHandoff()
         pool = nil

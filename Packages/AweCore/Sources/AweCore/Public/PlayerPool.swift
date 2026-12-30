@@ -90,6 +90,7 @@ public final class PlayerPool {
     /// 流里的直播：同时只连当前这一间
     @ObservationIgnored private lazy var live = LivePlayer()
     @ObservationIgnored private var liveHandedOff = false
+    @ObservationIgnored private weak var liveSurface: PlayerSurface?
     @ObservationIgnored private var tuning: Task<Void, Never>?
     private var previewIdentity: LiveIdentity { LiveGuest.shared.defaultIdentity(session: AweClient.shared.session) }
 
@@ -110,10 +111,10 @@ public final class PlayerPool {
         }
     }
 
-    /// 只交接同一房间、同一身份的预览。尚未开始的预览由直播间直接开流。
+    /// 预览尚未开播也要保留交接关系，避免返回动画中提前开流。
     public func handOffLivePreview(for room: LiveRoom) -> LivePlayer? {
-        guard let id = currentID, posts[id]?.live?.id == room.id,
-              live.isActive(for: room.id, identity: previewIdentity) else { return nil }
+        guard !liveHandedOff, !interrupted, !userPaused, let id = currentID, posts[id]?.live?.id == room.id else { return nil }
+        if !live.isActive(for: room.id, identity: previewIdentity) { tune(nil) }
         liveHandedOff = true
         return live
     }
@@ -121,6 +122,7 @@ public final class PlayerPool {
     public func finishLivePreviewHandoff() {
         liveHandedOff = false
         guard let id = currentID, let room = posts[id]?.live else { tune(nil); return }
+        liveSurface?.show(live: live.layer)
         if !suspended { tune(room) }
         else if !live.isActive(for: room.id, identity: previewIdentity) { tune(nil) }
     }
@@ -244,7 +246,13 @@ public final class PlayerPool {
     }
 
     public func attach(_ surface: PlayerSurface, to id: String) {
-        if posts[id]?.live != nil { if id == currentID { surface.show(live: live.layer) }; return }
+        if posts[id]?.live != nil {
+            guard id == currentID else { return }
+            liveSurface = surface
+            // 交互式返回可能取消。直播间归还之前，预览不能抢走主显示层。
+            if !liveHandedOff { surface.show(live: live.layer) }
+            return
+        }
         guard let s = slot(id) else { surface.show(nil); return }
         // 画面只能归一边：这块以前给过别条的，或者这条以前在别处的，都先放手
         for o in slots where o !== s && o.surface === surface { o.surface = nil }
@@ -466,7 +474,7 @@ public final class PlayerPool {
         status = nil
         stalled?.cancel()
         if clock.pageCount > 0 { slides.leave() }
-        if let id, posts[id]?.live != nil { tune(nil); return }
+        if let id, posts[id]?.live != nil { liveSurface = nil; tune(nil); return }
         guard let id, let s = slot(id) else { return }
         rejoining?.cancel()
         pacing?.cancel()
