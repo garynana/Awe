@@ -829,10 +829,12 @@ private struct LivePage: View {
 
     private var actions: some View {
         HStack(spacing: 8) {
-            Button("点赞", systemImage: "heart.fill") { like(at: CGPoint(x: heartButton.midX, y: heartButton.minY - 50)) }
-                .foregroundStyle(.brand)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("live")) } action: { heartButton = $0 }
-                .modifier(Round())
+            if identity == .account {
+                Button("点赞", systemImage: "heart.fill") { like(at: CGPoint(x: heartButton.midX, y: heartButton.minY - 50)) }
+                    .foregroundStyle(.brand)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("live")) } action: { heartButton = $0 }
+                    .modifier(Round())
+            }
             ShareLink(item: room.webURL, subject: Text(room.owner.name), message: Text(room.title)) { Label("分享", systemImage: "arrowshape.turn.up.right.fill") }
                 .modifier(Round())
             Menu("更多", systemImage: "ellipsis") {

@@ -58,7 +58,11 @@ struct GlassBar: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(post.author.name)的主页")
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(post.author.name).font(.callout.weight(.semibold))
+                        HStack(spacing: 5) {
+                            Text(post.author.name).font(.callout.weight(.semibold))
+                            if post.live != nil, model === router.live, post.sessionGeneration == client.generation,
+                               client.showsLiveFollow(for: post.author) { CardBadge.followed }
+                        }
                         PostMeta(post: post).font(.caption).foregroundStyle(.white.opacity(0.65))
                     }
                     .lineLimit(1)

@@ -40,13 +40,14 @@ struct LiveGrid: View {
     }
 
     private func card(_ r: LiveRoom) -> some View {
-        VStack(spacing: 0) {
+        let followed = client.showsLiveFollow(for: r.owner)
+        return VStack(spacing: 0) {
             RemoteImage(url: r.cover, pixels: 640).aspectRatio(3 / 4, contentMode: .fit)
-            CardFoot(title: r.title.isEmpty ? " " : r.title, author: r.owner, symbol: "eye", count: r.viewers, lines: 1)
+            CardFoot(title: r.title.isEmpty ? " " : r.title, author: r.owner, symbol: "eye", count: r.viewers, lines: 1, showsFollow: followed)
         }
         .card()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(r.owner.name)，\(r.title)，\(r.viewers)人在看")
+        .accessibilityLabel((followed ? "已关注，" : "") + "\(r.owner.name)，\(r.title)，\(r.viewers)人在看")
     }
 
     private func load(reset: Bool) async {

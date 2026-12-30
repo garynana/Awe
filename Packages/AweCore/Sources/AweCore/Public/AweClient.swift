@@ -17,6 +17,15 @@ public final class AweClient {
     /// 登录、退出或换号都会 +1，列表据此重新拉取
     public private(set) var generation = 0
 
+    // 让直播卡片能观察到本次登录期间在直播间、作品或主页完成的关注操作。
+    private var followStates: [String: Bool] = [:]
+
+    public func showsLiveFollow(for author: Author) -> Bool {
+        guard session == .signedIn else { return false }
+        return author.secUid.flatMap { followStates[$0] }
+            ?? author.uid.flatMap { followStates[$0] } ?? author.isFollowed
+    }
+
     @ObservationIgnored let bridge = DouyinBridge()
     @ObservationIgnored private var lastReported: String?
     @ObservationIgnored private var resolvedLiveRooms: [String: (room: LiveRoom, at: Date)] = [:]
@@ -63,6 +72,7 @@ public final class AweClient {
         DYNativeCookies.invalidate()
         bridge.reload()
         resolvedLiveRooms.removeAll()
+        followStates.removeAll()
         Resume.clear()
         Inbox.shared.reset()
         me = nil
@@ -214,6 +224,7 @@ public final class AweClient {
                 self.bridge.rememberFollow(author.raw, followed: false)
             }
         }
+        followStates = bridge.authorFollowStates
     }
 
     // MARK: 评论
@@ -345,14 +356,15 @@ public final class AweClient {
 
     /// 直播排成一条流来刷：每页是一个直播间的画面，点进去才是直播间
     public func livePosts(reset: Bool) async throws -> [Post] {
-        try await wrap {
+        let session = generation
+        return try await wrap {
             await DYGuest.ensure()
             return try await self.bridge.fetchLive(reset: reset).filter { !$0.isAudioOnly && !$0.liveStreams.isEmpty }.map { r in
                 Post(DYAweme(id: "live_\(r.id)", desc: r.title, width: r.portrait ? 1080 : 1920, height: r.portrait ? 1920 : 1080, duration: 0, play: nil, cover: r.cover, images: [],
                              author: .init(name: r.owner, avatar: r.avatar, secUid: r.ownerSec, uid: r.ownerUID, follow: r.ownerFollow),
                              stats: .init(digg: 0, comment: 0, collect: 0, share: 0), music: "", isCollect: nil, awemeType: 101,
                              live: .init(roomID: r.id, webRid: r.webRid, title: r.title, owner: r.owner, avatar: r.avatar, cover: r.cover, viewers: r.viewers,
-                                         hls: r.hls, flv: r.flv ?? [:], portrait: r.portrait, def: r.def, ownerSec: r.ownerSec, ownerUID: r.ownerUID, ownerFollow: r.ownerFollow)))
+                                         hls: r.hls, flv: r.flv ?? [:], portrait: r.portrait, def: r.def, ownerSec: r.ownerSec, ownerUID: r.ownerUID, ownerFollow: r.ownerFollow)), sessionGeneration: session)
             }
         }
     }

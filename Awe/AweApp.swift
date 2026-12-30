@@ -181,6 +181,8 @@ struct RootView: View {
         .animation(.smooth(duration: 0.3), value: router.notice)
         .onChange(of: client.generation) {
             router.following.reset()
+            router.live.reset()
+            if router.stream == .live { Task { await router.live.loadIfNeeded() } }
             Task { await router.recommended.renew() }
         }
         .onAppear { AweClient.logLaunch("root") }
