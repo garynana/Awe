@@ -8,6 +8,12 @@ import UIKit
 @MainActor
 enum LiveLineup { static var rooms: [LiveRoom] = [] }
 
+private struct ProfileVisit {
+    let roomID: String
+    let depth: Int
+    let fromAudience: Bool
+}
+
 /// 直播间，上下滑换下一间
 struct LiveRoomScreen: View {
     @Environment(AweClient.self) private var client
@@ -20,15 +26,16 @@ struct LiveRoomScreen: View {
     @State private var lockedRoom: String?
     @State private var isLoading = false
     private let initialRoomID: String
-    private let sharedPlayer: LivePlayer?
+    private let preview: LivePreviewHandoff?
+    @State private var profileVisit: ProfileVisit?
 
-    init(room: LiveRoom) {
+    init(room: LiveRoom, preview: LivePreviewHandoff?) {
         let all = LiveLineup.rooms
         _rooms = State(initialValue: all.contains { $0.id == room.id } ? all : [room])
         _current = State(initialValue: room.id)
         _position = State(initialValue: ScrollPosition(id: room.id))
         initialRoomID = room.id
-        sharedPlayer = LivePreviewHandoff.shared.player(for: room.id)
+        self.preview = preview
     }
 
     var body: some View {
@@ -40,7 +47,7 @@ struct LiveRoomScreen: View {
                     ForEach(rooms) { r in
                         LivePage(room: r, isCurrent: r.id == current, box: box, safe: safe, fold: geo.fold, writes: $writes, lockedRoom: $lockedRoom,
                                  defaultIdentity: LiveGuest.shared.defaultIdentity(session: client.session),
-                                 sharedPlayer: r.id == initialRoomID ? sharedPlayer : nil)
+                                 sharedPlayer: r.id == initialRoomID ? preview?.player : nil, profileVisit: $profileVisit)
                             .frame(width: box.width, height: box.height)
                             .clipped()
                     }
@@ -67,10 +74,10 @@ struct LiveRoomScreen: View {
         .navigationBarBackButtonHidden()
         .statusBarHidden()
         .task(id: current) {
-            if sharedPlayer == nil { client.warmUpLiveEntry() }
+            if preview == nil { client.warmUpLiveEntry() }
             await more()
         }
-        .onDisappear { LivePreviewHandoff.shared.finish() }
+        .onDisappear { if profileVisit == nil { preview?.finish() } }
     }
 
     private func keyboard(_ e: EdgeInsets) -> EdgeInsets {
@@ -114,7 +121,8 @@ private struct LivePage: View {
     @State private var showsAudience = false
     @State private var audiencePosition = ScrollPosition(idType: String.self)
     @State private var selectedViewer: Author?
-    @State private var returningToAudience = false
+    @Binding var profileVisit: ProfileVisit?
+    @State private var entryTask: Task<Void, Never>?
     private enum Mode { case normal, clear, pip }
     @State private var mode = Mode.normal
     @State private var pip = LivePiP()
@@ -129,13 +137,13 @@ private struct LivePage: View {
     @State private var switching = false
     @State private var connectToken = 0
     @State private var activityOwner = UUID()
-    @State private var backgroundPaused = false
-    @State private var interruptedPlayback = false
+    private enum Pause { case interruption, manual, pip }
+    @State private var pause: Pause?
     private enum Background { case audioOnly, disconnected }
     @State private var background: Background?
     @State private var uiShown = false
 
-    init(room: LiveRoom, isCurrent: Bool, box: CGSize, safe: EdgeInsets, fold: Fold?, writes: Binding<Bool>, lockedRoom: Binding<String?>, defaultIdentity: LiveIdentity, sharedPlayer: LivePlayer?) {
+    init(room: LiveRoom, isCurrent: Bool, box: CGSize, safe: EdgeInsets, fold: Fold?, writes: Binding<Bool>, lockedRoom: Binding<String?>, defaultIdentity: LiveIdentity, sharedPlayer: LivePlayer?, profileVisit: Binding<ProfileVisit?>) {
         self.room = room
         self.isCurrent = isCurrent
         self.box = box
@@ -144,6 +152,7 @@ private struct LivePage: View {
         self.isSharedPlayer = sharedPlayer != nil
         self._writes = writes
         self._lockedRoom = lockedRoom
+        self._profileVisit = profileVisit
         self._identity = State(initialValue: defaultIdentity)
         self._player = State(initialValue: sharedPlayer ?? LivePlayer())
     }
@@ -223,6 +232,11 @@ private struct LivePage: View {
             .gesture(taps)
             .gesture(PokeGesture(space: .named("live")) { like(at: $0) })
             HeartLayer(hearts: hearts)
+            if pause == .manual, !chat.hasEnded, player.error == nil {
+                Button("继续播放", systemImage: "play.fill", action: resumePlayback)
+                    .buttonStyle(.glass).controlSize(.large).holdsTaps()
+                    .position(x: p.media.midX, y: p.media.midY)
+            }
             if !isClear {
                 Group {
                     header(in: p.top).frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
@@ -243,8 +257,7 @@ private struct LivePage: View {
         .sheet(isPresented: $showsAudience, onDismiss: {
             guard let person = selectedViewer, isCurrent else { return }
             selectedViewer = nil
-            returningToAudience = true
-            router.open(.author(person))
+            openProfile(person, fromAudience: true)
         }) {
             LiveAudiencePanel(chat: chat, count: onlineCount, position: $audiencePosition) { person in
                 selectedViewer = person
@@ -261,21 +274,34 @@ private struct LivePage: View {
         // 连着翻过去的不连，停下来再开
         .task(id: isCurrent) {
             guard isCurrent else {
-                connectToken += 1
-                player.close(); chat.close(); followState = .unknown
+                if visitingProfile { profileVisit = nil; player.setMuted(false) }
+                pause = nil
+                background = nil
+                leave(keepPreview: false)
+                followState = .unknown
                 return
             }
+            guard entryTask == nil else { return }
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled, isCurrent else { return }
             // 没开后台播放时，退到后台就不在后台偷偷连流
             if phase == .background, !backgroundPlayback { return }
-            await enter()
+            // 主页盖住直播间会取消视图任务，正在解析的线路仍属于本次进房。
+            entryTask = Task { await enter() }
         }
-        .onDisappear { leave() }
+        .onDisappear { if !visitingProfile { leave() } }
+        .onChange(of: router.path.count, initial: true) { _, depth in
+            guard isCurrent, let visit = profileVisit, visit.roomID == room.id, visit.depth == depth else { return }
+            profileVisit = nil
+            player.setMuted(false)
+            if visit.fromAudience, !chat.hasEnded { showsAudience = true }
+            presentBackgroundActivity()
+            Task { await refreshFollow() }
+        }
         .onChange(of: isCurrent && (mode == .pip || showsAudience)) { _, lock in
             if lock { lockedRoom = room.id } else if lockedRoom == room.id { lockedRoom = nil }
         }
-        .onChange(of: backgroundPaused || interruptedPlayback) { _, paused in pip.setPaused(paused) }
+        .onChange(of: pause != nil) { _, paused in pip.setPaused(paused) }
         .onChange(of: pip.stopped) {
             if let error = pip.failure { router.say("无法开启画中画：\(error)") }
             restore()
@@ -304,26 +330,19 @@ private struct LivePage: View {
         }
         // 允许后台播放时，控制中心等短暂失活无需清空视频队列。
         .onChange(of: phase) { old, new in
-            guard isCurrent else { return }
+            guard isCurrent, !visitingProfile else { return }
             if mode == .pip {
                 if new == .active, pip.active { restore() }
                 return
             }
             switch new {
             case .active where background == .disconnected:
-                background = nil
-                Task { await connect(identity) }
+                if pause == nil { reconnect() }
             case .active where backgroundPlayback:
                 resumeFromBackgroundIfNeeded()
                 presentBackgroundActivity()
             case .active:
-                if backgroundPaused || interruptedPlayback {
-                    backgroundPaused = false
-                    interruptedPlayback = false
-                    player.resumeFromBackground()
-                } else {
-                    player.setSuspended(false)
-                }
+                if pause == nil { player.setSuspended(false) }
             case .background: backgroundWithoutPiP()
             case .inactive where backgroundPlayback:
                 if old == .background { resumeFromBackgroundIfNeeded() }
@@ -339,11 +358,7 @@ private struct LivePage: View {
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)) { note in
             guard isCurrent else { return }
             guard note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue else { return }
-            guard !backgroundPaused else { return }
-            interruptedPlayback = false
-            backgroundPaused = true
-            player.setSuspended(true)
-            if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
+            pausePlayback(.manual)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             guard isCurrent, backgroundPlayback else { return }
@@ -364,12 +379,9 @@ private struct LivePage: View {
     }
 
     private func restore() {
-        let resume = pip.pausedInPiP && backgroundPaused && !interruptedPlayback && phase == .active
         pip.reset()
-        if resume {
-            backgroundPaused = false
-            player.resumeFromBackground()
-            if backgroundPlayback { LiveActivityController.shared.update(isPaused: false) }
+        if pause == .pip {
+            if phase == .active { resumePlayback() } else { pause = .manual }
         }
         withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .normal }
     }
@@ -381,11 +393,10 @@ private struct LivePage: View {
             router.say("当前设备不支持画中画")
             return
         }
-        pip.setPaused(backgroundPaused || interruptedPlayback)
+        pip.setPaused(pause != nil)
         pip.onPlay = { playing in
-            backgroundPaused = !playing
-            if playing { player.resumeFromBackground() } else { player.setSuspended(true) }
-            if backgroundPlayback { LiveActivityController.shared.update(isPaused: !playing) }
+            if playing { resumePlayback() }
+            else if pause == nil { pausePlayback(.pip) }
         }
         withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .pip }
     }
@@ -426,23 +437,48 @@ private struct LivePage: View {
 
     /// 返回信息流时把预览交还给原来的播放器，锁屏上点关闭则一起停掉。
     private func leave(keepPreview: Bool = true) {
+        entryTask?.cancel()
+        entryTask = nil
         pip.reset()
         mode = .normal
         if lockedRoom == room.id { lockedRoom = nil }
         LiveActivityController.shared.end(ifOwner: activityOwner)
         connectToken += 1
-        if !isSharedPlayer || !keepPreview { player.close() }
+        if !isSharedPlayer || !keepPreview || pause != nil { player.close() }
         chat.close()
     }
 
     private func resumeFromBackgroundIfNeeded() {
-        guard background == .audioOnly else { return }
+        guard background == .audioOnly, pause == nil else { return }
         background = nil
-        let reactivate = backgroundPaused || interruptedPlayback
-        backgroundPaused = false
-        interruptedPlayback = false
-        player.resumeForeground(reactivateAudio: reactivate)
-        if reactivate { LiveActivityController.shared.update(isPaused: false) }
+        player.resumeForeground(reactivateAudio: false)
+    }
+
+    private func pausePlayback(_ reason: Pause) {
+        pause = reason
+        player.setSuspended(true)
+        if backgroundPlayback, !visitingProfile { LiveActivityController.shared.update(isPaused: true) }
+    }
+
+    private func resumePlayback() {
+        pause = nil
+        if background == .disconnected {
+            player.resumeFromBackground()
+            if phase == .active { reconnect() }
+            return
+        }
+        if background == .audioOnly, phase != .background {
+            background = nil
+            player.resumeForeground()
+        } else {
+            player.resumeFromBackground()
+        }
+        if backgroundPlayback, !visitingProfile { LiveActivityController.shared.update(isPaused: false) }
+    }
+
+    private func reconnect() {
+        background = nil
+        Task { await connect(identity) }
     }
 
     /// 单击清屏。双击和狂戳是点赞，由 PokeGesture 管，这里只是等一等别抢
@@ -453,8 +489,24 @@ private struct LivePage: View {
         })
     }
 
+    private var visitingProfile: Bool { profileVisit?.roomID == room.id }
+
+    private func openProfile(_ person: Author, fromAudience: Bool = false) {
+        guard isCurrent, profileVisit == nil else { return }
+        profileVisit = ProfileVisit(roomID: room.id, depth: router.path.count, fromAudience: fromAudience)
+        player.setMuted(true)
+        LiveActivityController.shared.end(ifOwner: activityOwner)
+        router.open(.author(person))
+    }
+
+    private func openStream(_ identity: LiveIdentity) async {
+        if pause != nil { player.setSuspended(true) }
+        await player.open(room, identity: identity)
+    }
+
     private func enter() async {
-        let next = returningToAudience && client.session == .signedIn ? identity : LiveGuest.shared.defaultIdentity(session: client.session)
+        guard !Task.isCancelled else { return }
+        let next = LiveGuest.shared.defaultIdentity(session: client.session)
         identity = next
         await connect(next)
     }
@@ -465,13 +517,11 @@ private struct LivePage: View {
         followState = .unknown
         // 弹幕和聊天不挡画面；从预览交接过来的直播流直接继续用
         let chatTask = Task {
+            guard token == connectToken, !Task.isCancelled else { return }
             await chat.open(room, identity: next)
-            guard token == connectToken, returningToAudience, !Task.isCancelled else { return }
-            returningToAudience = false
-            showsAudience = true
         }
-        if !(isSharedPlayer && player.isActive(for: room.id)) {
-            await player.open(room, identity: next)
+        if !(isSharedPlayer && player.isActive(for: room.id, identity: next)) {
+            await openStream(next)
         }
         guard token == connectToken, isCurrent, !Task.isCancelled else {
             chatTask.cancel()
@@ -506,7 +556,7 @@ private struct LivePage: View {
         if writes { writes = false }
         audiencePosition = ScrollPosition(idType: String.self)
         identity = target
-        async let stream: Void = player.open(room, identity: target)
+        async let stream: Void = openStream(target)
         await chat.open(room, identity: target)
         await stream
         guard token == connectToken, isCurrent else { return }
@@ -528,17 +578,10 @@ private struct LivePage: View {
 
     /// 退到后台继续播放时亮起灵动岛和锁屏卡片
     private func presentBackgroundActivity() {
-        guard backgroundPlayback, isCurrent, player.error == nil, !chat.hasEnded else { return }
-        LiveActivityController.shared.present(owner: activityOwner, room: room, isPaused: backgroundPaused || interruptedPlayback, onToggle: {
-            if backgroundPaused {
-                backgroundPaused = false
-                interruptedPlayback = false
-                player.resumeFromBackground()
-            } else {
-                backgroundPaused = true
-                player.setSuspended(true)
-            }
-            LiveActivityController.shared.update(isPaused: backgroundPaused)
+        guard backgroundPlayback, isCurrent, !visitingProfile, player.error == nil, !chat.hasEnded else { return }
+        LiveActivityController.shared.present(owner: activityOwner, room: room, isPaused: pause != nil, onToggle: {
+            guard pause != .interruption else { return }
+            if pause == nil { pausePlayback(.manual) } else { resumePlayback() }
         }, onClose: {
             leave(keepPreview: false)
             router.back()
@@ -549,23 +592,12 @@ private struct LivePage: View {
     private func handleAudioInterruption(_ note: Notification) {
         guard isCurrent, let info = note.userInfo, let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
         let type = AVAudioSession.InterruptionType(rawValue: raw)
-        if type == .began {
-            guard !backgroundPaused else { return }
-            interruptedPlayback = true
-            player.setSuspended(true)
-            if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
-        } else if type == .ended {
+        if type == .began, pause == nil {
+            pausePlayback(.interruption)
+        } else if type == .ended, pause == .interruption {
             let options = AVAudioSession.InterruptionOptions(rawValue: info[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
-            guard interruptedPlayback else { return }
-            interruptedPlayback = false
-            if options.contains(.shouldResume) {
-                backgroundPaused = false
-                player.resumeFromBackground()
-                if backgroundPlayback { LiveActivityController.shared.update(isPaused: false) }
-            } else {
-                backgroundPaused = true
-                if backgroundPlayback { LiveActivityController.shared.update(isPaused: true) }
-            }
+            if options.contains(.shouldResume) { resumePlayback() }
+            else { pause = .manual }
         }
     }
 
@@ -579,12 +611,12 @@ private struct LivePage: View {
                 ContentUnavailableView { Label("无法播放", systemImage: "play.slash") } description: { Text(e) } actions: {
                     Button("重试") {
                         Task {
-                            await player.open(room, identity: identity)
+                            await openStream(identity)
                             if backgroundPlayback { presentBackgroundActivity() }
                         }
                     }.buttonStyle(.glass)
                 }
-            } else if player.isWaiting { ProgressView().controlSize(.large) }
+            } else if player.isWaiting, pause == nil { ProgressView().controlSize(.large) }
             if flies, !isClear { FlyingChat(chat: chat, topInset: 64, right: 0) }
         }
     }
@@ -605,7 +637,7 @@ private struct LivePage: View {
                 LiveHostPill(owner: room.owner, limit: hostLimit,
                              canFollow: identity == .account && !client.isMe(room.owner), state: followState,
                              active: isCurrent && phase == .active && !showsAudience,
-                             open: { router.open(.author(room.owner)) }, follow: follow)
+                             open: { openProfile(room.owner) }, follow: follow)
                 Spacer(minLength: 0)
                 audience(width: viewerWidth)
                 Button("关闭", systemImage: "xmark") { router.back() }
@@ -729,7 +761,7 @@ private struct LivePage: View {
                 Button("重新连接", systemImage: "arrow.clockwise") {
                     player.close()
                     Task {
-                        await player.open(room, identity: identity)
+                        await openStream(identity)
                         if backgroundPlayback { presentBackgroundActivity() }
                     }
                 }
@@ -787,9 +819,10 @@ private struct LivePage: View {
     }
 
     private func like(at point: CGPoint) {
+        lastLike = .now
+        guard identity == .account else { return }
         do {
             try chat.like()
-            lastLike = .now
             hearts.pop(at: point)
             Hearts.buzz()
         } catch { router.handle(error) }

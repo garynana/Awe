@@ -10,7 +10,7 @@ struct AweApp: App {
 
     init() {
         AweClient.logLaunch("init")
-        _ = LiveActivityController.shared
+        LiveActivityController.shared.end()
     }
 
     var body: some Scene {
@@ -51,8 +51,8 @@ enum Route: Hashable {
     case feed
     /// 全屏看一条流。命名空间是它从哪面墙上放大出来的
     case watch(FeedModel, Namespace.ID)
-    /// 直播间，后两个是它从哪儿放大出来的
-    case live(LiveRoom, String, Namespace.ID)
+    /// 直播间、转场来源和本次进房借用的预览
+    case live(LiveRoom, String, Namespace.ID, preview: LivePreviewHandoff? = nil)
     case post(String)
     case listen(Listener)
     case author(Author)
@@ -208,11 +208,11 @@ struct RootView: View {
         case .watch(let model, let from):
             WatchScreen(model: model, isFront: router.path.last == route)
                 .navigationTransition(.zoom(sourceID: model.current?.id ?? "", in: from))
-        case .live(let room, let id, let from):
+        case .live(let room, let id, let from, let preview):
             if #available(iOS 27.0, *) {
-                LiveRoomScreen(room: room).navigationTransition(.crossFade)
+                LiveRoomScreen(room: room, preview: preview).navigationTransition(.crossFade)
             } else {
-                LiveRoomScreen(room: room).navigationTransition(.zoom(sourceID: id, in: from))
+                LiveRoomScreen(room: room, preview: preview).navigationTransition(.zoom(sourceID: id, in: from))
             }
         case .listen(let l): ListenScreen(listener: l, isFront: router.path.last == route)
         case .post(let id): SinglePostScreen(id: id, isFront: router.path.last == route)

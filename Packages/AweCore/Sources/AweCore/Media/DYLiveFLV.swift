@@ -72,7 +72,7 @@ final class DYLiveFLV: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         audio.audioTimePitchAlgorithm = .timeDomain
     }
 
-    func open(_ urls: [URL]) {
+    func open(_ urls: [URL], suspended: Bool) {
         queue.async { [self] in
             // connect 会断开旧连接并重置音画时钟。
             timer?.cancel()
@@ -80,7 +80,7 @@ final class DYLiveFLV: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             attempt = 0
             skipped = 0
             closed = false
-            heldAt = nil
+            heldAt = suspended ? .now : nil
             backgroundAudioOnly = false
             connect(clearPicture: true)
             let t = DispatchSource.makeTimerSource(queue: queue)
@@ -102,6 +102,10 @@ final class DYLiveFLV: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             backgroundAudioOnly = false
             reset(clearPicture: true)
         }
+    }
+
+    func setMuted(_ muted: Bool) {
+        queue.async { [self] in audio.isMuted = muted }
     }
 
     /// 停住时画面留在最后一帧，数据照收；停得久了就重新连

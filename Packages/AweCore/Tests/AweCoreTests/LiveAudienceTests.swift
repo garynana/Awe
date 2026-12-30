@@ -3,6 +3,16 @@ import Testing
 @testable import AweCore
 
 struct LiveAudienceTests {
+    @Test func viewerCountTruncatesAtUnitBoundaries() {
+        for (count, expected) in [(999, "999"), (1000, "1k"), (1090, "1k"), (1199, "1.1k"),
+                                  (9999, "9.9k"), (10000, "1w"), (19999, "1.9w")] {
+            #expect(LiveViewerCount.format(count, fallback: "2万") == expected)
+        }
+        #expect(LiveViewerCount.format(nil, fallback: "1.19千人在线") == "1.1k")
+        #expect(LiveViewerCount.format(nil, fallback: "1.99万") == "1.9w")
+        #expect(LiveViewerCount.format(nil, fallback: "热播中") == "热播中")
+    }
+
     @Test func onlyPublicProfilesInPlatformOrder() throws {
         let json = #"""
         {"status_code":0,"data":{"ranks":[

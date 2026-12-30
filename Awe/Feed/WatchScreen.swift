@@ -525,8 +525,8 @@ struct WatchScreen: View {
 
     /// 从视频流里的直播卡片进直播间：预览流直接交接过去，画面不重拉
     private func openLive(_ room: LiveRoom) {
-        LivePreviewHandoff.shared.prepare(room: room, pool: model.pool)
-        router.open(.live(room, "panel", glass))
+        let preview = LivePreviewHandoff(room: room, pool: model.pool)
+        router.open(.live(room, "panel", glass, preview: preview))
     }
 
     /// 面板收起来，玻璃条变成输入框

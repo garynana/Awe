@@ -9,7 +9,6 @@ final class LivePiP: NSObject, @MainActor AVPictureInPictureControllerDelegate, 
     private var controller: AVPictureInPictureController?
     private(set) var active = false
     private var paused = false
-    private(set) var pausedInPiP = false
     var onPlay: ((Bool) -> Void)?
     private(set) var stopped = 0
     private(set) var failure: String?
@@ -40,7 +39,6 @@ final class LivePiP: NSObject, @MainActor AVPictureInPictureControllerDelegate, 
         controller = nil
         active = false
         onPlay = nil
-        pausedInPiP = false
         failure = nil
     }
 
@@ -63,7 +61,6 @@ final class LivePiP: NSObject, @MainActor AVPictureInPictureControllerDelegate, 
         done(true)
     }
     func pictureInPictureController(_ controller: AVPictureInPictureController, setPlaying playing: Bool) {
-        pausedInPiP = !playing
         onPlay?(playing)
         setPaused(!playing)
     }

@@ -222,7 +222,7 @@ public final class LiveChat {
     public func audience() async throws -> [Author] {
         guard let room, let web = page?.web else { throw AweError.failed("正在连接直播间，请稍后重试") }
         let visit = visit
-        // 从观众主页返回时，房间网页也在重建。等主文档就绪再发起请求。
+        // 刚进房就点开观众列表时，等主文档就绪再发起请求。
         for _ in 0..<40 {
             if web.url?.lastPathComponent == room.webRid, web.estimatedProgress >= 0.5 { break }
             try await Task.sleep(for: .milliseconds(125))

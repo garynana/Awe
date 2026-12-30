@@ -89,40 +89,37 @@ public final class PlayerPool {
     @ObservationIgnored private lazy var live = LivePlayer()
     @ObservationIgnored private var liveHandedOff = false
     @ObservationIgnored private var tuning: Task<Void, Never>?
+    private var previewIdentity: LiveIdentity { LiveGuest.shared.defaultIdentity(session: AweClient.shared.session) }
+
     private func tune(_ room: LiveRoom?) {
+        guard !liveHandedOff else { return }
+        if let room, live.isActive(for: room.id, identity: previewIdentity) { return }
         tuning?.cancel()
         tuning = nil
-        guard let room else {
-            if !liveHandedOff { live.close() }
-            return
-        }
-        if live.isActive(for: room.id) { return }
+        live.close()
+        guard let room else { return }
         tuning = Task { [weak self] in
             // 只是划过去的不连
             try? await Task.sleep(for: .milliseconds(250))
-            if !Task.isCancelled, let self, !self.suspended {
-                await self.live.open(room)
+            if !Task.isCancelled, let self, !self.suspended, !self.liveHandedOff {
+                await self.live.open(room, identity: self.previewIdentity)
             }
         }
     }
 
-    /// 直播间从视频流里的直播卡片打开时，把正在预览的同一路播放器交出去，
-    /// 不重新解析、不重建画面。返回 nil 表示预览还没开始或不是这间。
+    /// 只交接同一房间、同一身份的预览。尚未开始的预览由直播间直接开流。
     public func handOffLivePreview(for room: LiveRoom) -> LivePlayer? {
-        guard let id = currentID, let post = posts[id], post.live?.id == room.id else { return nil }
+        guard let id = currentID, posts[id]?.live?.id == room.id,
+              live.isActive(for: room.id, identity: previewIdentity) else { return nil }
         liveHandedOff = true
-        if live.isActive(for: room.id) { return live }
-        tuning?.cancel()
-        tuning = nil
-        Task { [weak self] in
-            guard let self else { return }
-            await self.live.open(room)
-        }
         return live
     }
 
     public func finishLivePreviewHandoff() {
         liveHandedOff = false
+        guard let id = currentID, let room = posts[id]?.live else { tune(nil); return }
+        if !suspended { tune(room) }
+        else if !live.isActive(for: room.id, identity: previewIdentity) { tune(nil) }
     }
     @ObservationIgnored private var userPaused = false
     /// 界面不在前面（进了别的页、切到后台）
