@@ -78,7 +78,7 @@ struct ToolStrip: View {
     @State private var menu: String?
 
     private static let width: CGFloat = 48
-    private var cellHeight: CGFloat { min(46, (room - Self.drop - 14) / CGFloat(max(items.count, 1))) }
+    private var cellHeight: CGFloat { min(46, max(1, room - Self.drop - 14) / CGFloat(max(items.count, 1))) }
     /// 从按钮中心到第一格上沿
     private static let drop: CGFloat = 36
     private var height: CGFloat { CGFloat(items.count) * cellHeight + 2 }

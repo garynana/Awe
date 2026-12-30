@@ -157,9 +157,10 @@ public final class LiveChat {
         let (fresh, last) = DYLiveIM.split(events)
         if let last { passing = Message(last) }
         guard !fresh.isEmpty else { return }
+        let existing = Set(list.map(\.id))
         list = DYLiveIM.merge(list, fresh)
         messages = list.map(Message.init)
-        let lines = fresh.filter { $0.kind == .chat }.map { (id: $0.id, text: $0.text) }
+        let lines = fresh.filter { $0.kind == .chat && !existing.contains($0.id) }.map { (id: $0.id, text: $0.text) }
         if !lines.isEmpty { track?.push(lines) }
     }
 
@@ -210,6 +211,10 @@ public final class LiveChat {
         }
         DYLiveModel.log("DDSEND live state=\(state) code=\(r["code"] ?? "-") hint=\(r["hint"] ?? "-")")
         if state != "sent" { throw AweError.failed(r["message"] as? String ?? "可能已发送，请查看聊天") }
+        guard let id = r["messageID"] as? String, let number = UInt64(id), number > 0,
+              !list.contains(where: { $0.id == id }), !pending.contains(where: { $0.id == id }) else { return }
+        pending.append(DYLiveIMEvent(id: id, kind: .chat, user: "我", text: text))
+        deliver()
     }
 
     /// 双击点赞。连点攒在一起发，失败不提示也不重发

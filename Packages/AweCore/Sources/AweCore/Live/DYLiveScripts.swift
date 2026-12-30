@@ -72,17 +72,22 @@ enum DYLiveScripts {
       const isChat = url => { try { return new URL(url, location.href).pathname.replace(/\/$/, '') === '/webcast/room/chat'; } catch { return false; } };
       const capture = (url, http, body) => {
         if (!isChat(url)) return;
-        let d; try { d = JSON.parse(body); } catch { return; }
+        let d;
+        try {
+          // Preserve the full numeric message ID for matching the live stream echo.
+          d = typeof body === 'string' ? JSON.parse(body.replace(/("(?:msg_id|id)"\s*:\s*)(\d{16,})(?=\s*[,}])/g, '$1"$2"')) : body;
+        } catch { return; }
+        if (!d) return;
         const data = d.data || {}, messageID = data.msg_id_str || data.msg_id || data.id;
         if (http === 200 && d.status_code === 0 && messageID) {
-          finish({ state: 'sent', code: 0, messageID: String(messageID) });
+          finish({ state: 'sent', code: 0, messageID: typeof messageID === 'number' && !Number.isSafeInteger(messageID) ? null : String(messageID) });
         } else if (typeof d.status_code === 'number' && d.status_code !== 0) {
           finish({ state: 'rejected', code: d.status_code, message: data.prompts || data.message || d.status_msg || '直播平台拒绝了发言' });
         }
       };
       const oldSend = XMLHttpRequest.prototype.send, oldFetch = window.fetch;
       function observeSend(...args) {
-        this.addEventListener('load', () => { try { capture(this.responseURL, this.status, this.responseText); } catch {} }, { once: true });
+        this.addEventListener('load', () => { try { capture(this.responseURL, this.status, this.responseType === 'json' ? this.response : this.responseText); } catch {} }, { once: true });
         return oldSend.apply(this, args);
       }
       async function observeFetch(...args) {
@@ -92,7 +97,7 @@ enum DYLiveScripts {
       }
       XMLHttpRequest.prototype.send = observeSend;
       window.fetch = observeFetch;
-      const timer = setTimeout(() => finish({ state: 'unconfirmed', message: '未收到直播平台确认，请先查看聊天记录，勿连续重发' }), 10000);
+      const timer = setTimeout(() => finish({ state: 'unconfirmed', message: '未收到直播平台确认，请先查看聊天记录，勿连续重发' }), 6000);
       try {
         box.focus();
         if (box.tagName === 'TEXTAREA') {
