@@ -68,10 +68,10 @@ struct LiveRoomScreen: View {
             .ignoresSafeArea()
         }
         .background(Color(AmbientView.base))
+        .background { LiveBackGesture().allowsHitTesting(false) }
         .immersive()
         // 抖音直播间不显示时间和电量，顶上整行留给主播和观众
         .toolbarVisibility(.hidden, for: .navigationBar)
-        .navigationBarBackButtonHidden()
         .statusBarHidden()
         .task(id: current) {
             if preview == nil { client.warmUpLiveEntry() }
@@ -99,7 +99,7 @@ struct LiveRoomScreen: View {
     }
 }
 
-/// 一间：左上主播，右上观众，左下聊天，底部输入。点一下画面全部隐藏
+/// 一间：左上主播，右上观众，左下聊天，底部输入。横滑画面清屏或还原
 private struct LivePage: View {
     let room: LiveRoom
     let isCurrent: Bool
@@ -127,11 +127,15 @@ private struct LivePage: View {
     @State private var mode = Mode.normal
     @State private var pip = LivePiP()
     @State private var chatFrame = CGRect.zero
-    @State private var exitOffset: CGFloat = 0
+    @GestureState private var touchingChat = false
+    @State private var scrollingChat = false
+    @State private var clearProgress: CGFloat = 0
+    @State private var settling = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var isClear: Bool { mode != .normal }
+    private var showsControls: Bool { mode == .normal || (mode == .clear && (clearProgress < 1 || settling)) }
     @State private var followState = LiveFollowState.unknown
     @State private var hearts = Hearts()
-    @State private var lastLike = Date.distantPast
     @State private var heartButton = CGRect.zero
     @State private var identity: LiveIdentity
     @State private var switching = false
@@ -225,13 +229,13 @@ private struct LivePage: View {
                 }
                 LiveCanvas(layer: player.layer, media: p.media, chat: isClear || flies ? .zero : chatFrame,
                            enabled: isCurrent && !writes && !showsAudience, ready: mode == .pip,
-                           spread: preparePiP, restore: restore, clear: clear, exitProgress: dragExit, exit: router.back, startPiP: startPiP)
+                           spread: preparePiP, restore: restore, slide: slide, startPiP: startPiP)
                     .frame(width: box.width, height: box.height)
                 picture.frame(width: p.media.width, height: p.media.height).clipped().position(x: p.media.midX, y: p.media.midY)
             }
             .contentShape(.rect)
             // 只装在画面这一层：装在外面会把上面按钮的点击也抢走
-            .gesture(taps)
+            .onTapGesture { if writes { writes = false } }
             .gesture(PokeGesture(space: .named("live")) { like(at: $0) })
             HeartLayer(hearts: hearts)
             if pause != nil, !chat.hasEnded, player.error == nil {
@@ -239,20 +243,23 @@ private struct LivePage: View {
                     .buttonStyle(.glass).controlSize(.large).holdsTaps()
                     .position(x: p.media.midX, y: p.media.midY)
             }
-            if !isClear {
-                Group {
+            if showsControls {
+                ZStack(alignment: .topLeading) {
                     header(in: p.top).frame(width: p.top.width, height: p.top.height).offset(x: p.top.minX, y: p.top.minY)
                     talk(p).frame(width: p.talk.width, height: p.talk.height, alignment: .bottomLeading).offset(x: p.talk.minX, y: p.talk.minY)
                     if p.splitsActions {
                         actions.frame(width: p.edge, height: p.talk.maxY, alignment: .bottomTrailing).allowsHitTesting(!writes).opacity(writes ? 0 : 1)
                     }
                 }
+                .frame(width: box.width, height: box.height, alignment: .topLeading)
                 .opacity(uiShown ? 1 : 0)
-                .transition(.offset(x: mode == .pip ? 0 : 60, y: mode == .pip ? 24 : 0).combined(with: .opacity))
+                .modifier(ClearSlide(progress: clearProgress, reduceMotion: reduceMotion))
+                .allowsHitTesting(!isClear)
+                .accessibilityHidden(isClear)
+                .transition(.offset(y: 24).combined(with: .opacity))
             } else if mode == .pip { pipBar }
         }
         .frame(width: box.width, height: box.height, alignment: .topLeading)
-        .offset(x: exitOffset)
         .overlay {
             if showsAudience { Color.clear.contentShape(.rect).onTapGesture { showsAudience = false } }
         }
@@ -302,7 +309,7 @@ private struct LivePage: View {
             presentBackgroundActivity()
             Task { await refreshFollow() }
         }
-        .onChange(of: isCurrent && (mode == .pip || showsAudience)) { _, lock in
+        .onChange(of: isCurrent && (mode == .pip || showsAudience || touchingChat || scrollingChat)) { _, lock in
             if lock { lockedRoom = room.id } else if lockedRoom == room.id { lockedRoom = nil }
         }
         .onChange(of: pause != nil) { _, paused in pip.setPaused(paused) }
@@ -376,20 +383,53 @@ private struct LivePage: View {
 
     // MARK: 清屏与画中画
 
-    private func dragExit(_ offset: CGFloat) {
-        if offset > 0 { exitOffset = offset }
-        else { withAnimation(.spring(duration: 0.32, bounce: 0.08)) { exitOffset = 0 } }
+    /// 先让弹幕随手指平移，再逐渐淡出。松手和反向拖动共用同一个进度。
+    private struct ClearSlide: AnimatableModifier {
+        var progress: CGFloat
+        let reduceMotion: Bool
+        var animatableData: CGFloat {
+            get { progress }
+            set { progress = newValue }
+        }
+
+        func body(content: Content) -> some View {
+            let t = min(1, max(0, progress))
+            let fade = max(0, (t - 0.22) / 0.78)
+            content.offset(x: reduceMotion ? 0 : 112 * t)
+                .opacity(1 - fade * fade * (3 - 2 * fade))
+        }
     }
 
-    private func clear() {
-        guard mode == .normal else { return }
-        withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .clear }
+    private func slide(_ distance: CGFloat, velocity: CGFloat?) {
+        if mode == .pip {
+            if velocity != nil, distance < -48 { restore() }
+            return
+        }
+        let travel = max(1, min(260, box.width * 0.55))
+        let origin: CGFloat = isClear ? 1 : 0
+        guard let velocity else {
+            clearProgress = min(1, max(0, origin + distance / travel))
+            return
+        }
+        let projected = distance + min(600, max(-600, velocity)) * 0.09
+        let commit = abs(distance) > 14 && (isClear ? projected < -48 : projected > 52)
+        setClear(commit ? !isClear : isClear)
+    }
+
+    private func clear() { setClear(true) }
+
+    private func setClear(_ hidden: Bool) {
+        settling = true
+        withAnimation(.smooth(duration: reduceMotion ? 0.18 : 0.38), completionCriteria: .removed) {
+            mode = hidden ? .clear : .normal
+            clearProgress = hidden ? 1 : 0
+        } completion: { settling = false }
     }
 
     private func restore() {
         pip.reset()
         if pause == .pip { pause = .manual }
-        withAnimation(.spring(duration: 0.36, bounce: 0.14)) { mode = .normal }
+        setClear(false)
     }
 
     private func preparePiP() {
@@ -449,6 +489,8 @@ private struct LivePage: View {
         entryTask = nil
         pip.reset()
         mode = .normal
+        clearProgress = 0
+        settling = false
         if lockedRoom == room.id { lockedRoom = nil }
         LiveActivityController.shared.end(ifOwner: activityOwner)
         connectToken += 1
@@ -522,14 +564,6 @@ private struct LivePage: View {
             guard !Task.isCancelled else { return }
             await connect(identity, refresh: refresh)
         }
-    }
-
-    /// 单击清屏。双击和狂戳是点赞，由 PokeGesture 管，这里只是等一等别抢
-    private var taps: some Gesture {
-        TapGesture(count: 2).exclusively(before: TapGesture().onEnded {
-            guard Date.now.timeIntervalSince(lastLike) > 0.8 else { return }
-            if writes { writes = false } else if isClear { restore() } else { clear() }
-        })
     }
 
     private var visitingProfile: Bool { profileVisit?.roomID == room.id }
@@ -656,7 +690,10 @@ private struct LivePage: View {
                     Button("重试") { reconnect(refresh: true) }.buttonStyle(.glass)
                 }
             } else if player.isWaiting, pause == nil { ProgressView().controlSize(.large) }
-            if flies, !isClear { FlyingChat(chat: chat, topInset: 64, right: 0) }
+            if flies, showsControls {
+                FlyingChat(chat: chat, topInset: 64, right: 0)
+                    .modifier(ClearSlide(progress: clearProgress, reduceMotion: reduceMotion))
+            }
         }
     }
 
@@ -675,7 +712,7 @@ private struct LivePage: View {
             HStack(spacing: 0) {
                 LiveHostPill(owner: room.owner, limit: hostLimit,
                              canFollow: identity == .account && !client.isMe(room.owner), state: followState,
-                             active: isCurrent && phase == .active && !showsAudience,
+                             active: isCurrent && phase == .active && !showsAudience && !isClear,
                              open: { openProfile(room.owner) }, follow: follow)
                 Spacer(minLength: 0)
                 audience(width: viewerWidth)
@@ -754,7 +791,12 @@ private struct LivePage: View {
     private func talk(_ p: Plan) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if !flies {
-                LiveChatList(chat: chat).gesture(taps).frame(minWidth: 0, maxWidth: 420, minHeight: writes ? 130 : 0, maxHeight: .infinity, alignment: .bottomLeading)
+                LiveChatList(chat: chat, isTouching: $scrollingChat)
+                    // 落指到减速回弹结束，只有弹幕可以滚动。
+                    .environment(\.isScrollEnabled, true)
+                    .simultaneousGesture(DragGesture(minimumDistance: 0).updating($touchingChat) { _, active, _ in active = true })
+                    .onTapGesture { if writes { writes = false } }
+                    .frame(minWidth: 0, maxWidth: 420, minHeight: writes ? 130 : 0, maxHeight: .infinity, alignment: .bottomLeading)
                     .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("live")) } action: { chatFrame = $0 }
                     // 竖屏时右边留一条，不把人全盖住
                     .padding(.trailing, p.talk.width > 330 && fold == nil && p.media.maxY > p.talk.minY ? p.talk.width * 0.18 : 0)
@@ -852,7 +894,6 @@ private struct LivePage: View {
     }
 
     private func like(at point: CGPoint) {
-        lastLike = .now
         guard identity == .account else { return }
         do {
             try chat.like()

@@ -10,13 +10,12 @@ struct LiveGrid: View {
     @State private var rooms: [LiveRoom] = []
     @State private var error: String?
     @State private var isLoading = false
-    @Namespace private var zoom
 
     var body: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 160, maximum: 260), spacing: Shelf.gap)], spacing: Shelf.gap) {
                 ForEach(rooms) { r in
-                    Button { LiveLineup.rooms = rooms; router.open(.live(r, r.id, zoom)) } label: { card(r) }
+                    Button { LiveLineup.rooms = rooms; router.open(.live(r)) } label: { card(r) }
                         .buttonStyle(.plain)
                         .onAppear { if r.id == rooms.last?.id { Task { await load(reset: false) } } }
                 }
@@ -43,7 +42,6 @@ struct LiveGrid: View {
     private func card(_ r: LiveRoom) -> some View {
         VStack(spacing: 0) {
             RemoteImage(url: r.cover, pixels: 640).aspectRatio(3 / 4, contentMode: .fit)
-                .matchedTransitionSource(id: r.id, in: zoom) { $0.clipShape(.rect(cornerRadius: CardFoot.radius)) }
             CardFoot(title: r.title.isEmpty ? " " : r.title, author: r.owner, symbol: "eye", count: r.viewers, lines: 1)
         }
         .card()

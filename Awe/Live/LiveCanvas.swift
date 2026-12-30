@@ -11,9 +11,7 @@ struct LiveCanvas: UIViewRepresentable {
     let ready: Bool
     let spread: () -> Void
     let restore: () -> Void
-    let clear: () -> Void
-    let exitProgress: (CGFloat) -> Void
-    let exit: () -> Void
+    let slide: (CGFloat, CGFloat?) -> Void
     let startPiP: () -> Void
 
     func makeUIView(context: Context) -> Host { Host(self) }
@@ -26,7 +24,7 @@ struct LiveCanvas: UIViewRepresentable {
         private lazy var zoom = MediaZoom(in: surface, target: zoomer)
         private let pan = UIPanGestureRecognizer()
         private var canvas: LiveCanvas
-        private enum Action { case chat, exit, horizontal, vertical }
+        private enum Action { case chat, horizontal, vertical }
         private var action = Action.horizontal
         private var origin = CGPoint.zero
 
@@ -86,16 +84,15 @@ struct LiveCanvas: UIViewRepresentable {
 
         func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             origin = touch.location(in: self)
-            return bounds.contains(origin)
+            return bounds.contains(origin) && (origin.x >= 24 || canvas.chat.contains(origin))
         }
 
         override func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
             guard gesture === pan else { return super.gestureRecognizerShouldBegin(gesture) }
             let v = pan.velocity(in: self)
             let horizontal = abs(v.x) > abs(v.y) * 1.25
-            if origin.x < 24, horizontal, v.x > 0 {
-                action = .exit
-            } else if canvas.chat.contains(origin) {
+            if canvas.chat.contains(origin) {
+                if origin.x < 24, horizontal { return false }
                 action = .chat
             } else if zoom.isZoomed {
                 return false
@@ -120,23 +117,53 @@ struct LiveCanvas: UIViewRepresentable {
 
         @objc private func moved() {
             let delta = pan.translation(in: pan.view)
-            if action == .exit, pan.state == .changed {
-                canvas.exitProgress(max(0, delta.x))
-            }
-            if action == .exit, pan.state == .cancelled { canvas.exitProgress(0) }
-            guard pan.state == .ended else { return }
             switch action {
-            case .exit:
-                if delta.x > bounds.width * 0.24 || (delta.x > 32 && pan.velocity(in: self).x > 550) {
-                    canvas.exit()
-                } else { canvas.exitProgress(0) }
             case .horizontal:
-                if delta.x > 52 { canvas.clear() }
-                if delta.x < -48 { canvas.restore() }
+                switch pan.state {
+                case .began, .changed: canvas.slide(delta.x, nil)
+                case .ended: canvas.slide(delta.x, pan.velocity(in: self).x)
+                case .cancelled, .failed: canvas.slide(0, 0)
+                default: break
+                }
             case .vertical:
-                if delta.y < -60 { canvas.startPiP() }
+                if pan.state == .ended, delta.y < -60 { canvas.startPiP() }
             case .chat: break
             }
+        }
+    }
+}
+
+/// 隐藏导航栏后仍由导航栈驱动边缘返回，让上一页在拖动过程中参与渲染。
+struct LiveBackGesture: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController, UIGestureRecognizerDelegate {
+        private weak var back: UIGestureRecognizer?
+        private weak var previous: UIGestureRecognizerDelegate?
+        private var wasEnabled = false
+
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            guard let gesture = navigationController?.interactivePopGestureRecognizer, gesture.delegate !== self else { return }
+            back = gesture
+            wasEnabled = gesture.isEnabled
+            previous = gesture.delegate
+            gesture.delegate = self
+            gesture.isEnabled = true
+        }
+
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            guard let back, back.delegate === self else { return }
+            back.delegate = previous
+            back.isEnabled = wasEnabled
+        }
+
+        func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
+            guard let nav = navigationController, nav.viewControllers.count > 1, nav.transitionCoordinator == nil else { return false }
+            guard let top = nav.topViewController, view.isDescendant(of: top.view) else { return false }
+            return nav.presentedViewController == nil
         }
     }
 }
