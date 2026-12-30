@@ -52,6 +52,7 @@ struct FeedPager: UIViewControllerRepresentable {
     }
 
     static func dismantleUIViewController(_ vc: FeedPagerController, coordinator: ()) {
+        vc.cancelSeriesAdvance()
         vc.model.isShown = false
         if !vc.model.pool.listens { vc.model.pool.setAway(false) }
         if vc.model.pool.floating { vc.model.pool.setSuspended(true) }
@@ -72,6 +73,14 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
     private var dock: CGFloat = 0
     private var laidOut = CGSize.zero
     private var stepping = false
+    private var pendingAdvance: Task<Void, Never>?
+    private var advancingFrom: String?
+
+    func cancelSeriesAdvance() {
+        pendingAdvance?.cancel()
+        pendingAdvance = nil
+        advancingFrom = nil
+    }
     /// 半屏面板开着：点画面就是关面板
     private var closesOnTap = false
     var authorEnabled = false
@@ -133,6 +142,7 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
     func follow(isFront front: Bool, scene now: ScenePhase) {
         guard front != isFront || now != scene else { return }
         let was = scene
+        if !front { cancelSeriesAdvance() }
         isFront = front
         scene = now
         aimPiP()
@@ -280,33 +290,59 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
         collection.setContentOffset(CGPoint(x: 0, y: CGFloat(i) * laidOut.height), animated: false)
     }
 
-    private func step(_ by: Int) {
+    @discardableResult
+    private func step(_ by: Int) -> Bool {
         let i = model.index + by
-        guard model.posts.indices.contains(i), !collection.isDragging, !collection.isDecelerating else { return }
+        guard laidOut.height > 0, model.posts.indices.contains(i), !collection.isDragging, !collection.isDecelerating else { return false }
+        if model.isSeries { advancingFrom = model.current?.id }
         stepping = true
         collection.setContentOffset(CGPoint(x: 0, y: CGFloat(i) * laidOut.height), animated: true)
+        return true
     }
 
     /// 当前这条放完了。开了自动播放、正看着、不在清屏/小窗里，就翻下一条；否则返回 false 让它循环
     private func advanceOnEnd() -> Bool {
         // 小窗里默认续播：划不了，只能自动往下
+        if model.isSeries && (pendingAdvance != nil || (stepping && advancingFrom == model.current?.id)) { return true }
         guard model.selectingSeries == nil else { return false }
         let continuous = model.isSeries || AutoPlay.on
         if pip.isOpen || (isFront && scene == .background && wantsSound && continuous) { return advanceInPiP() }
         guard continuous, isActive, isFront, scene == .active, (!isClean || model.isSeries), !collection.isDragging, !collection.isDecelerating else { return false }
         let next = model.index + 1
-        guard model.posts.indices.contains(next) else {
-            if model.hasMore {
-                Task { [weak self] in
-                    guard let self else { return }
-                    await model.loadMore()
-                    if model.isSeries, isActive, isFront, scene == .active, model.index + 1 == next,
-                       model.posts.indices.contains(next) { step(1) }
-                }
-            }
+        guard model.posts.indices.contains(next) else { return waitForNextPage() }
+        return step(1)
+    }
+
+    // Claim the end event synchronously. Returning false here makes PlayerPool seek to zero.
+    private func waitForNextPage() -> Bool {
+        guard model.isSeries else {
+            if model.hasMore { Task { await model.loadMore() } }
             return false
         }
-        step(1)
+        guard model.hasMore, let id = model.current?.id else {
+            model.pool.pause()
+            return true
+        }
+        let feed = model, index = model.index, epoch = model.epoch, count = model.posts.count
+        pendingAdvance = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            if feed.epoch == epoch, feed.index == index, feed.current?.id == id,
+               feed.posts.count == count {
+                await feed.loadMore()
+            }
+            guard let self, !Task.isCancelled else { return }
+            defer { self.pendingAdvance = nil }
+            guard self.model === feed, feed.epoch == epoch, feed.index == index, feed.current?.id == id,
+                  feed.pool.currentID == id, !feed.pool.clock.isPaused, feed.selectingSeries == nil,
+                  self.isFront, self.isActive else { return }
+            let background = self.pip.isOpen || (self.scene == .background && self.wantsSound)
+            if background {
+                let next = feed.posts.indices.first { $0 > index && !feed.posts[$0].isGallery && feed.posts[$0].live == nil }
+                if let next { feed.advancePiP(to: next) } else { feed.pool.pause() }
+            } else if self.scene == .active, !self.collection.isDragging, !self.collection.isDecelerating {
+                if !self.step(1) { feed.pool.pause() }
+            }
+        }
         return true
     }
 
@@ -314,7 +350,7 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
     private func advanceInPiP() -> Bool {
         var i = model.index + 1
         while model.posts.indices.contains(i), model.posts[i].isGallery || model.posts[i].live != nil { i += 1 }
-        guard model.posts.indices.contains(i) else { if model.hasMore { Task { await model.loadMore() } }; return false }
+        guard model.posts.indices.contains(i) else { return waitForNextPage() }
         model.advancePiP(to: i)
         return true
     }
@@ -346,6 +382,10 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
 
     // MARK: 滚动
 
+    func scrollViewWillBeginDragging(_ s: UIScrollView) {
+        stepping = false
+        cancelSeriesAdvance()
+    }
     func scrollViewDidScroll(_ s: UIScrollView) { if s.isTracking || s.isDecelerating || s.isDragging || stepping { sync() } }
     func scrollViewDidEndScrollingAnimation(_ s: UIScrollView) { stepping = false; sync(); settle() }
     func scrollViewDidEndDecelerating(_ s: UIScrollView) { sync(); settle() }

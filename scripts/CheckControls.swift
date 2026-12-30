@@ -121,14 +121,22 @@ struct CheckControls {
         precondition(keyed.path == "/42")
         precondition((try? WorkAPI.endpoint("http://example.com/?url=", id:"42", link: link)) == nil)
         func payload(_ json: String) throws -> WorkAPI.Object { try WorkAPI.payload(Data(json.utf8), id:"42") }
-        let details = try WorkAPI.counts(payload(#"{"data":{"aweme_detail":{"statistics":{"play_count":"1234567","digg_count":0,"share_count":-1}}}}"#))
+        let details = try WorkAPI.counts(payload(#"{"data":{"aweme_detail":{"aweme_id":"42","statistics":{"play_count":"1234567","digg_count":0,"share_count":-1}}}}"#))
         precondition(details == ["play":1234567,"digg":0])
         let multi = try WorkAPI.counts(payload(#"{"code":200,"data":{"statistics_list":[{"aweme_id":"77","play_count":9},{"aweme_id":42,"play_count":123}]}}"#))
         precondition(multi["play"] == 123)
-        let videos = try WorkAPI.videos(payload(#"{"code":0,"data":{"video_list":[{"level":"高清","url":"https://example.com/1.mp4"},{"level":"标清","url":"https://example.com/2.mp4"}]}}"#))
+        let videos = try WorkAPI.videos(payload(#"{"code":0,"data":{"id":"42","video_list":[{"level":"高清","url":"https://example.com/1.mp4"},{"level":"标清","url":"https://example.com/2.mp4"}]}}"#))
         precondition(videos.count == 2 && videos[0].level == "高清")
-        let single = try WorkAPI.videos(payload(#"{"data":{"video_url":"https://example.com/a.mp4"}}"#))
+        let single = try WorkAPI.videos(payload(#"{"data":{"item_id":42,"video_url":"https://example.com/a.mp4"}}"#))
         precondition(single.count == 1)
+        for invalid in [
+            #"{"data":{"id":"77","video_url":"https://example.com/wrong.mp4"}}"#,
+            #"{"data":{"video_url":"https://example.com/missing.mp4"}}"#,
+            #"{"data":[{"play_count":999}]}"#,
+            #"{"data":[{"id":77},{"aweme_id":"88"}]}"#,
+            #"{"data":{"aweme_id":"42","item_id":"77"}}"#,
+            #"{"data":{"aweme_id":"42","statistics":{"aweme_id":"77","play_count":1}}}"#
+        ] { precondition((try? payload(invalid)) == nil) }
         precondition((try? payload(#"{"code":500,"data":{}}"#)) == nil)
         precondition((try? payload(#"{"data":{"aweme_id":"99"}}"#)) == nil)
         precondition((try? WorkAPI.videos(["url":"file:///tmp/a"])) == nil)

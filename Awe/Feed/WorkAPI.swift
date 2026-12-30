@@ -58,12 +58,23 @@ enum WorkAPI {
         let nested = dict?["statistics_list"] ?? dict?["aweme_statistics"] ?? dict?["statistics"] ?? dict?["item_list"]
         let rows = (nested as? [Object]) ?? (data as? [Object])
         let objects = rows ?? dict.map { [$0] } ?? []
-        for obj in objects {
+        // Validate the work before either statistics or download URLs reach the cache.
+        func matches(_ object: Object, required: Bool) -> Bool {
+            let keys = ["aweme_id", "item_id", "id"].compactMap { object[$0] }
+            if keys.isEmpty { return !required }
+            return keys.allSatisfy { key in
+                if let text = key as? String { return text == id }
+                guard let number = key as? NSNumber, String(cString: number.objCType) != "c" else { return false }
+                return number.stringValue == id
+            }
+        }
+        for obj in objects where !id.isEmpty {
             let detail = obj["aweme_detail"] as? Object ?? obj
             let item = detail[id] as? Object ?? detail
-            if let key = item["aweme_id"] ?? item["item_id"] ?? (objects.count > 1 ? item["id"] : nil) {
-                guard String(describing: key) == id else { continue }
-            } else if objects.count > 1 { continue }
+            guard matches(obj, required: false), matches(detail, required: false),
+                  matches(item, required: true) else { continue }
+            let stats = item["statistics"] as? Object ?? item["stats"] as? Object
+            if let stats, !matches(stats, required: false) { continue }
             return item
         }
         throw Failure("接口未返回当前作品的数据")

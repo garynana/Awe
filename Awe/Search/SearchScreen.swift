@@ -101,6 +101,8 @@ struct SearchScreen: View {
                 .task(id: ObjectIdentifier(posts)) {
                     if !posts.hasLoaded { await posts.loadMore() }
                 }
+            } else if client.session != .signedIn {
+                loginForUsers
             } else if let users {
                 List(users.items) { a in
                     NavigationLink(value: Route.author(a)) {
@@ -113,17 +115,37 @@ struct SearchScreen: View {
                 .modifier(SearchPull(keyboard: keyboard))
                 .overlay {
                     if users.items.isEmpty {
-                        if let e = users.error { ContentUnavailableView("无法搜索", systemImage: "magnifyingglass", description: Text(e.localizedDescription)) }
-                        else if users.hasLoaded, !users.isLoading { ContentUnavailableView("没有找到相关用户", systemImage: "person") }
-                        else { ProgressView() }
+                        if users.isLoading { ProgressView() }
+                        else if case .needsLogin? = users.error { loginForUsers }
+                        else if let e = users.error {
+                            ContentUnavailableView("无法搜索", systemImage: "magnifyingglass", description: Text(e.localizedDescription))
+                        } else if users.hasLoaded {
+                            ContentUnavailableView("没有找到相关用户", systemImage: "person")
+                        } else {
+                            Button("重新加载用户") { Task { await users.loadMore() } }
+                        }
                     }
                 }
 
             }
         }
-        .task(id: users.map { ObjectIdentifier($0) }) {
+        .onChange(of: client.generation) {
+            guard let q = submitted else { return }
+            users = Paged { try await AweClient.shared.searchUsers(q, $0) }
+        }
+        .task(id: client.session == .signedIn ? users.map { ObjectIdentifier($0) } : nil) {
             guard let users, client.session == .signedIn, !users.hasLoaded else { return }
             await users.loadMore()
+        }
+    }
+
+    private var loginForUsers: some View {
+        ContentUnavailableView {
+            Label("登录后搜索用户", systemImage: "person")
+        } description: {
+            Text("未登录时仍可在作品页查看热榜视频。")
+        } actions: {
+            Button("登录") { router.showsLogin = true }
         }
     }
 
@@ -141,7 +163,7 @@ struct SearchScreen: View {
                 .background(.primary.opacity(0.05), in: .rect(cornerRadius: 14))
             }.buttonStyle(.plain).padding(.horizontal, 12).padding(.vertical, 6)
         }
-        if let users, !users.items.isEmpty {
+        if client.session == .signedIn, let users, !users.items.isEmpty {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     Text("相关用户").contentFont(16, fallback: .headline)
