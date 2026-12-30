@@ -59,14 +59,40 @@ struct WorkSheet: View {
     private var post: Post { request.post }
     private var isInfo: Bool { request.action == .info }
 
-    private var report: WorkAPI.Report {
-        let r = Reactions.of(post)
-        var current = ["digg": r.likes, "comment": r.comments, "collect": r.collects, "share": post.shares]
+    private func values(_ post: Post, live: Bool) -> [String: Int] {
+        let r = live ? Reactions.of(post) : nil
+        var current = ["digg": r?.likes ?? post.likes, "comment": r?.comments ?? post.comments,
+                       "collect": r?.collects ?? post.collects, "share": post.shares]
         for key in post.missingStatistics where current[key] == 0 { current[key] = nil }
         current["play"] = post.playCount
         current["recommend"] = post.recommendCount
         current["download"] = post.downloadCount
-        return WorkAPI.report(current: current, result: snapshot)
+        return current
+    }
+
+    private var report: WorkAPI.Report {
+        let associated = completed == query && snapshot.requestedID == post.id
+        return WorkAPI.report(current: values(post, live: true), result: associated ? snapshot : WorkResult())
+    }
+
+    private func copyDiagnostics() {
+        let current = values(post, live: true)
+        let summary = WorkAPI.report(current: current, result: snapshot)
+        var lines = ["作品 \(post.id) 请求 \(snapshot.requestedID) \(snapshot.requestedAt.ISO8601Format())",
+                     "作品原值 " + WorkAPI.rawFields(values(post, live: false)),
+                     "当前互动 " + WorkAPI.rawFields(current)]
+        if let rejected = post.rejectedStatisticsID { lines.append("已排除作品原统计 ID " + rejected) }
+        lines += snapshot.trace
+        lines.append("解析 " + WorkAPI.rawFields(snapshot.counts))
+        lines.append("展示 " + summary.metrics.map { $0.0 + "=" + $0.1 }.joined(separator: " "))
+        lines += summary.notes
+        UIPasteboard.general.setItems([["public.utf8-plain-text": lines.joined(separator: "\n")]],
+                                      options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+        router.say("已复制本机诊断，5 分钟后过期")
+    }
+
+    private var diagnosticButton: some View {
+        Button("复制取数诊断", action: copyDiagnostics).disabled(loading || completed != query || snapshot.requestedID != post.id)
     }
 
 
@@ -185,6 +211,7 @@ struct WorkSheet: View {
                         }
                     }.contentFont(13, fallback: .footnote).monospacedDigit().padding(.horizontal, 4)
                     Text(notes).contentFont(12, fallback: .caption).foregroundStyle(.secondary)
+                    diagnosticButton.contentFont(13, fallback: .footnote)
                 }
             }.scrollIndicators(.hidden)
             HStack(spacing: 10) {
@@ -268,6 +295,7 @@ struct WorkSheet: View {
                         }
                         Button("刷新数据") { retry += 1 }.disabled(loading)
                         Button("复制作品数据", systemImage: "doc.on.doc", action: copyAll).disabled(loading)
+                        diagnosticButton
                     } footer: {
                         Text(notes)
                     }
@@ -321,6 +349,7 @@ struct WorkSheet: View {
 
     private func fetch(_ selected: MetricSource, template: String, credential: String?) async -> WorkResult {
         var result = WorkResult()
+        result.requestedID = post.id
         result.origin = selected == .local ? "Awe 作品详情" : selected.rawValue
         if !isInfo && template.isEmpty {
             result.builtIn = true
@@ -331,6 +360,8 @@ struct WorkSheet: View {
             do {
                 let detail = try await AweClient.shared.post(post.id)
                 guard detail.id == post.id else { throw WorkAPI.Failure("作品不匹配") }
+                result.trace.append("详情 " + detail.id + " " + WorkAPI.rawFields(values(detail, live: false)))
+                if let rejected = detail.rejectedStatisticsID { result.trace.append("已排除详情统计 ID " + rejected) }
                 result.counts = ["digg": detail.likes, "collect": detail.collects, "comment": detail.comments, "share": detail.shares]
                 for key in detail.missingStatistics { result.counts[key] = nil }
                 result.counts["play"] = detail.playCount.flatMap { $0 > 0 ? $0 : nil }
@@ -351,7 +382,8 @@ struct WorkSheet: View {
             var request: URLRequest
             if isInfo && selected == .tik {
                 guard let key = credential, !key.isEmpty else { throw WorkAPI.Failure("请先在轮盘设置中配置 TikHub Key。") }
-                let url = try WorkAPI.endpoint("https://api.tikhub.io/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids={id}", id: post.id, link: post.webURL)
+                let url = try WorkAPI.tikURL(id: post.id)
+                result.trace.append("GET fetch_video_statistics " + (url.query ?? ""))
                 request = URLRequest(url: url)
                 request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
             } else {
@@ -361,8 +393,14 @@ struct WorkSheet: View {
             let session = Self.session()
             defer { session.invalidateAndCancel() }
             let (data, response) = try await session.data(for: request)
+            if let http = response as? HTTPURLResponse { result.trace.append("HTTP \(http.statusCode)") }
             try Self.validate(response)
-            let obj = try WorkAPI.payload(data, id: post.id)
+            if selected == .tik, response.url != request.url {
+                throw WorkAPI.Failure("响应地址与请求不匹配")
+            }
+            let obj = try WorkAPI.payload(data, id: post.id) { line in
+                if isInfo { result.trace.append(line) }
+            }
             if isInfo {
                 result.counts = try WorkAPI.counts(obj, canonicalOnly: selected == .tik)
             }

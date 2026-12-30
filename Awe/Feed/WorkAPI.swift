@@ -43,7 +43,31 @@ enum WorkAPI {
         }
     }
 
-    static func payload(_ bytes: Data, id: String) throws -> Object {
+    static func tikURL(id: String) throws -> URL {
+        guard (1...20).contains(id.utf8.count), id.utf8.allSatisfy({ (48...57).contains($0) }),
+              let url = URL(string: "https://api.tikhub.io/api/v1/douyin/app/v3/fetch_video_statistics?aweme_ids=" + id)
+        else { throw Failure("作品 ID 无效") }
+        return url
+    }
+
+    /// Only fixed field names and bounded decimal literals may enter the local diagnostic.
+    static func rawFields(_ obj: Object, idsOnly: Bool = false) -> String {
+        var keys = ["aweme_id", "item_id", "id"]
+        if !idsOnly {
+            keys += ["play", "digg", "comment", "collect", "share", "recommend", "download"].flatMap { [$0 + "_count", $0 + "Count", $0] }
+            keys.append("views")
+        }
+        return keys.compactMap { key -> String? in
+            guard let raw = obj[key] else { return nil }
+            if let n = raw as? NSNumber, String(cString: n.objCType) == "c" { return key + "=bool" }
+            guard raw is String || raw is NSNumber else { return key + "=非数值" }
+            let text = String(describing: raw)
+            guard text.count <= 21, Int64(text) != nil else { return key + "=无效" }
+            return key + "=" + text + (raw is String ? "(字符串)" : "")
+        }.joined(separator: " ")
+    }
+
+    static func payload(_ bytes: Data, id: String, trace: (String) -> Void = { _ in }) throws -> Object {
         guard let root = try? JSONSerialization.jsonObject(with: bytes) as? Object else {
             throw Failure("接口未返回有效的 JSON 对象")
         }
@@ -55,8 +79,11 @@ enum WorkAPI {
         if let status = dict?["status_code"], String(describing: status) != "0" {
             throw Failure("接口未成功返回作品数据")
         }
-        let nested = dict?["statistics_list"] ?? dict?["aweme_statistics"] ?? dict?["statistics"] ?? dict?["item_list"]
-        let rows = (nested as? [Object]) ?? (data as? [Object])
+        let containers = ["statistics_list", "aweme_statistics", "statistics", "item_list"]
+        let arrays = containers.filter { dict?[$0] is [Object] }
+        guard arrays.count <= 1 else { throw Failure("接口返回多个统计列表，无法确认来源") }
+        let rows = arrays.first.flatMap { dict?[$0] as? [Object] } ?? (data as? [Object])
+        trace("响应 " + (arrays.first ?? "data") + " " + rawFields(root.filter { $0.key != "id" }, idsOnly: true))
         let objects = rows ?? dict.map { [$0] } ?? []
         // Validate the work before either statistics or download URLs reach the cache.
         func matches(_ object: Object, required: Bool) -> Bool {
@@ -64,34 +91,53 @@ enum WorkAPI {
             if keys.isEmpty { return !required }
             return keys.allSatisfy { key in
                 if let text = key as? String { return text == id }
-                guard let number = key as? NSNumber, String(cString: number.objCType) != "c" else { return false }
+                guard let number = key as? NSNumber, ["q", "Q", "i", "I", "s", "S", "l", "L"].contains(String(cString: number.objCType)) else { return false }
                 return number.stringValue == id
             }
+        }
+        if root["data"] != nil {
+            let envelope = root.filter { $0.key == "aweme_id" || $0.key == "item_id" }
+            guard matches(envelope, required: false) else { throw Failure("响应外层作品 ID 不匹配") }
         }
         if let dict, rows != nil, !matches(dict, required: false) {
             throw Failure("接口返回的作品 ID 不匹配")
         }
-        for obj in objects where !id.isEmpty {
+        var selected: Object?
+        for (index, obj) in objects.enumerated() where !id.isEmpty {
             let detail = obj["aweme_detail"] as? Object ?? obj
             let item = detail[id] as? Object ?? detail
+            if index < 5 { trace("行 \(index) " + rawFields(item, idsOnly: true)) }
             guard matches(obj, required: false), matches(detail, required: false),
                   matches(item, required: true) else { continue }
-            let stats = item["statistics"] as? Object ?? item["stats"] as? Object
-            if let stats, !matches(stats, required: false) { continue }
-            return item
+            guard selected == nil else { throw Failure("接口返回多条同 ID 数据，无法确定统计行") }
+            trace("匹配行 \(index) " + rawFields(item))
+            let nested = ["statistics", "stats"].filter { item[$0] is Object }
+            for key in nested {
+                guard let stats = item[key] as? Object else { continue }
+                trace(key + " " + rawFields(stats))
+                guard matches(stats, required: false) else { throw Failure("嵌套统计作品 ID 不匹配") }
+            }
+            guard nested.count <= 1 else { throw Failure("接口返回多个统计对象，无法确定来源") }
+            selected = item
         }
-        throw Failure("接口未返回当前作品的数据")
+        guard let selected else { throw Failure("接口未返回当前作品的数据") }
+        return selected
     }
 
     static func counts(_ obj: Object, canonicalOnly: Bool = false) throws -> [String: Int] {
-        let stats = obj["statistics"] as? Object ?? obj["stats"] as? Object ?? obj
+        let nested = obj["statistics"] as? Object ?? obj["stats"] as? Object
+        let stats = nested ?? obj
         var result: [String: Int] = [:]
         for key in ["play", "digg", "comment", "collect", "share", "recommend", "download"] {
             let aliases = canonicalOnly ? [key + "_count"] : [key + "_count", key + "Count", key] + (key == "play" ? ["views"] : [])
             for name in aliases {
                 guard let raw = stats[name] else { continue }
-                if let n = raw as? NSNumber, String(cString: n.objCType) == "c" { continue }
-                guard let number = Int(String(describing: raw)), number >= 0 else { continue }
+                if let n = raw as? NSNumber, String(cString: n.objCType) == "c" { break }
+                guard let number = Int(String(describing: raw)), number >= 0 else { break }
+                if nested != nil, let outer = obj[key + "_count"],
+                   let other = Int(String(describing: outer)), other >= 0, other != number {
+                    throw Failure("外层与嵌套统计字段不一致（" + key + "_count）")
+                }
                 result[key] = number
                 break
             }
@@ -146,14 +192,14 @@ extension WorkAPI {
                 sources[useRemote ? provider : "当前作品", default: []].append(label)
             }
             if let local, let remote, local != remote, !useRemote {
-                differences.append(label)
+                differences.append("\(label) \(remote) → \(local)")
             }
         }
         for name in sources.keys.sorted() {
             report.notes.append(name + " · " + (sources[name] ?? []).joined(separator: "、"))
         }
         if !differences.isEmpty {
-            report.notes.append(result.origin + " 的" + differences.joined(separator: "、") + "与当前作品不一致，已保留当前值")
+            report.notes.append("数值不一致（" + result.origin + " → 回退至当前作品）" + differences.joined(separator: "、"))
         }
         if !result.origin.isEmpty {
             let state = result.cached ? "本地缓存（60 秒内）" : (result.refreshed ? "手动刷新" : "本次请求")
@@ -179,6 +225,9 @@ struct WorkResult {
     var playOrigin: String?
     var cached = false
     var refreshed = false
+    var requestedID = ""
+    var requestedAt = Date()
+    var trace: [String] = []
 }
 
 @MainActor
@@ -206,8 +255,16 @@ enum WorkCache {
             hit.refreshed = false
             return hit
         }
+        // A manual refresh supersedes the original lookup for all of its waiters.
+        running[key]?.task.cancel()
         let task = Task {
             var result = await make()
+            if Task.isCancelled {
+                return WorkResult(message: "旧请求已由刷新取代", origin: key.kind, requestedID: key.id)
+            }
+            guard result.requestedID == key.id else {
+                return WorkResult(message: "请求与缓存作品 ID 不匹配", origin: key.kind, requestedID: key.id)
+            }
             result.refreshed = refresh
             return result
         }

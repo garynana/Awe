@@ -104,6 +104,7 @@ public struct Post: Identifiable, Hashable, Sendable {
     public var shares: Int { raw.stats.share }
     /// Web feed fields absent before the compact bar's zero fallback.
     public var missingStatistics: [String] { raw.stats.missing ?? [] }
+    public var rejectedStatisticsID: String? { raw.stats.rejectedWorkID }
     public var isLiked: Bool { (raw.userDigged ?? 0) > 0 }
     public var isCollected: Bool { (raw.isCollect ?? 0) > 0 }
     public var music: String { raw.music }

@@ -142,9 +142,30 @@ struct CheckControls {
         // Reconstructed fixtures from device observations, not raw provider responses.
         let id = "7725045107292532453", second = "7722057894321092581"
         let bytes = Data(#"{"code":200,"data":{"status_code":0,"statistics_list":[{"aweme_id":"7725045107292532453","share_count":399,"digg_count":432048,"collect_count":5460,"comment_count":6891,"play_count":6491023,"download_count":18}]}}"#.utf8)
+        let endpoint = try WorkAPI.tikURL(id: id)
+        precondition(endpoint.query == "aweme_ids=" + id)
+        precondition((try? WorkAPI.tikURL(id: id + "&x=1")) == nil)
+        let multi = Data(#"{"data":{"statistics_list":[{"aweme_id":"7722057894321092581","share_count":399},{"aweme_id":7725045107292532453,"statistics":{"aweme_id":"7725045107292532453","share_count":74000},"private":"not-for-trace"}]}}"#.utf8)
+        var trace: [String] = []
+        let row = try WorkAPI.payload(multi, id: id) { trace.append($0) }
+        let exact = try WorkAPI.counts(row, canonicalOnly: true)
+        precondition(exact == ["share":74000])
+        precondition(trace.contains { $0.contains("匹配行 1") && $0.contains(id) })
+        precondition(trace.contains { $0.contains("share_count=74000") })
+        precondition(!trace.joined().contains("not-for-trace"))
+        for bad in [
+            #"{"aweme_id":"99","data":{"aweme_id":"7725045107292532453","share_count":399}}"#,
+            #"{"data":[{"aweme_id":"7725045107292532453","share_count":399},{"aweme_id":"7725045107292532453","share_count":74000}]}"#,
+            #"{"data":{"aweme_id":"7725045107292532453","statistics":{"aweme_id":"7722057894321092581","share_count":399}}}"#,
+            #"{"data":{"aweme_id":"7725045107292532453","share_count":74000,"statistics":{"share_count":399}}}"#,
+            #"{"data":{"aweme_id":"7725045107292532453","share_count":false,"share":399}}"#
+        ] {
+            precondition((try? WorkAPI.counts(WorkAPI.payload(Data(bad.utf8), id: id))) == nil)
+        }
         let local = ["share":74000, "digg":431000, "collect":5460, "comment":6891, "play":0]
         let parsed = try WorkAPI.counts(WorkAPI.payload(bytes, id: id), canonicalOnly: true)
-        let result = WorkResult(counts: parsed, origin: "TikHub")
+        precondition(parsed["share"] == 399)
+        let result = WorkResult(counts: parsed, origin: "TikHub", requestedID: id)
         func fields(_ values: [String:Int], _ source: WorkResult) -> [String:String] {
             Dictionary(uniqueKeysWithValues: WorkAPI.report(current: values, result: source).metrics)
         }
@@ -162,7 +183,7 @@ struct CheckControls {
         precondition((try? WorkAPI.payload(mismatch, id: id)) == nil)
         precondition(fields([:], WorkResult(counts: validZero, origin: "自定义接口"))["播放量"] == "0")
         let current = ["digg":1629606, "share":122264, "comment":9001, "collect":46815, "play":0]
-        let failed = WorkResult(message: "HTTP 503", origin: "TikHub")
+        let failed = WorkResult(message: "HTTP 503", origin: "TikHub", requestedID: second)
         let fallback = fields(current, failed)
         precondition(fallback["播放量"] == "未提供" && fallback["分享量"] == "122264")
         precondition(fields(["share":0], result)["分享量"] == "0")
@@ -176,11 +197,16 @@ struct CheckControls {
         let initial = await WorkCache.get(key, refresh: false) { result }
         let cached = await WorkCache.get(key, refresh: false) { fatalError("expected hit") }
         precondition(!initial.cached && cached.cached && fields(["share":390], cached)["分享量"] == "390")
-        let separate = await WorkCache.get(other, refresh: false) { WorkResult(counts: ["play":17]) }
+        let secondKey = WorkCache.Key(generation: 0, id: second, kind: "TikHub", configuration: 1)
+        let mixed = await WorkCache.get(secondKey, refresh: false) { result }
+        precondition(mixed.counts.isEmpty && mixed.message != nil)
+        let secondResult = await WorkCache.get(secondKey, refresh: false) { failed }
+        precondition(!secondResult.cached && secondResult.counts.isEmpty)
+        let separate = await WorkCache.get(other, refresh: false) { WorkResult(counts: ["play":17], requestedID: id) }
         precondition(!separate.cached && separate.counts["play"] == 17)
-        let fresh = await WorkCache.get(key, refresh: true) { WorkResult(counts: ["play":15]) }
+        let fresh = await WorkCache.get(key, refresh: true) { WorkResult(counts: ["play":15], requestedID: id) }
         precondition(fresh.refreshed && !fresh.cached && fresh.counts["play"] == 15)
-        _ = await WorkCache.get(key, refresh: true) { failed }
+        _ = await WorkCache.get(key, refresh: true) { WorkResult(message: "HTTP 503", requestedID: id) }
         let afterFailure = await WorkCache.get(key, refresh: false) { result }
         precondition(!afterFailure.cached && afterFailure.counts["play"] == 6491023)
         print("Work sources, missing values and refresh checks passed")
