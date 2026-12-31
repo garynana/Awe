@@ -26,7 +26,7 @@ final class ToolPress {
     var center = CGPoint.zero
     /// 按住了，或者已经滑开了：松手就选中指着的那格
     fileprivate var isHolding = false
-    /// 玻璃条上工具键在哪。空着就是按钮在侧栏里，或者现在不让按
+    /// 右下角那颗在哪。空着就是按钮在侧栏里，或者现在不让按
     @ObservationIgnored var corner: CGRect?
     /// 写在画面顶上的字放在这条线上
     var barY: CGFloat = 48

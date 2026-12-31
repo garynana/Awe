@@ -34,11 +34,6 @@ final class FeedCell: UICollectionViewCell {
 
     var onTap: ((CGPoint) -> Void)?
     var onDoubleTap: ((CGPoint) -> Void)?
-    /// 沉浸中双指点按或捏回：退出清屏
-    var onExitClean: (() -> Void)?
-    /// 普通状态双指点按：直接进清屏/沉浸（双指放大之外的可靠入口）
-    var onEnterClean: (() -> Void)?
-    var isImmersive = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -65,16 +60,12 @@ final class FeedCell: UICollectionViewCell {
         drag.addTarget(self, action: #selector(dragged))
         drag.isEnabled = false
         for g in [pinch, drag] { g.delegate = self }
-        let twoTap = UITapGestureRecognizer(target: self, action: #selector(twoTapped))
-        twoTap.numberOfTouchesRequired = 2
-        [double, single, poke, pinch, drag, twoTap].forEach(contentView.addGestureRecognizer)
+        [double, single, poke, pinch, drag].forEach(contentView.addGestureRecognizer)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) { if closesOnTap || !poke.isBusy { onTap?(g.location(in: self)) } }
-
-    @objc private func twoTapped() { if isClean { onExitClean?() } else { onEnterClean?() } }
 
     func configure(_ p: Post) {
         guard post?.id != p.id else { return }
@@ -165,6 +156,8 @@ final class FeedCell: UICollectionViewCell {
     var onSpread: (() -> Void)?
     /// 停在放大的样子了，或者回到原样了
     var onZoom: ((Bool) -> Void)?
+    /// 清屏里往里捏，退出清屏
+    var onExitClean: (() -> Void)?
     /// 顶部频道栏占的高度，弹幕往下让开
     var topGap: CGFloat = 0 { didSet { if topGap != oldValue { setNeedsLayout() } } }
     private let pinch = UIPinchGestureRecognizer(), drag = UIPanGestureRecognizer()
@@ -195,9 +188,8 @@ final class FeedCell: UICollectionViewCell {
             shift = CGPoint(x: now.x - mid.x - (from.at.x - mid.x - from.shift.x) * k, y: now.y - mid.y - (from.at.y - mid.y - from.shift.y) * k)
             zoomer.transform = CGAffineTransform(translationX: shift.x, y: shift.y).scaledBy(x: scale, y: scale)
         case .ended, .cancelled, .failed:
-            // 沉浸里放大停住时捏回 → 退出沉浸；清屏里没放大时往里捏一下 → 退出清屏（和左下角 ✕ 一样）
-            if isClean, isImmersive, scale < 0.9 { unzoom(); onExitClean?() }
-            else if stays, from.scale <= 1.01, g.state == .ended, g.scale < 0.82 {
+            // 清屏里、没放大时往里捏一下 → 退出清屏（和左下角 ✕ 一样）
+            if stays, from.scale <= 1.01, g.state == .ended, g.scale < 0.82 {
                 scale = 1; shift = .zero
                 UIView.animate(springDuration: 0.4, bounce: 0.1, options: [.allowUserInteraction, .beginFromCurrentState]) { self.zoomer.transform = .identity }
                 drag.isEnabled = false
@@ -311,7 +303,7 @@ final class FeedCell: UICollectionViewCell {
 
 extension FeedCell: UIGestureRecognizerDelegate {
     override func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-        // 往外放大、已放大后继续调、或清屏/沉浸里往里捏（退出）才接；普通状态往里捏是系统的「缩回首页」，不抢
-        (g as? UIPinchGestureRecognizer).map { $0.scale > 1 || drag.isEnabled || (isClean && (isImmersive || $0.scale < 1)) } ?? true
+        // 往外放大、已放大后继续调、或清屏里往里捏（退出清屏）才接；普通状态往里捏是系统的「缩回首页」，不抢
+        (g as? UIPinchGestureRecognizer).map { $0.scale > 1 || drag.isEnabled || (isClean && $0.scale < 1) } ?? true
     }
 }

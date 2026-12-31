@@ -45,11 +45,6 @@ struct WatchScreen: View {
     private static func isStrip(_ side: CGFloat) -> Bool { side > 40 && !Orientation.shared.isSlab }
     /// 清屏后双指放大可停住查看细节。
     @State private var isClean = false
-    @AppStorage(PlaybackSettings.immersiveKey) private var immersive = true
-    @AppStorage(PlaybackSettings.glassBarWidthKey) private var glassBarWidth = PlaybackSettings.glassBarDefaultWidth
-    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
-    /// 沉浸：清屏且开了沉浸模式，界面和状态栏全隐藏，只剩画面
-    private var isImmersive: Bool { isClean && immersive }
     @State private var isZoomed = false
     /// 正横着划，在换流
     @State private var isSwiping = false
@@ -94,7 +89,7 @@ struct WatchScreen: View {
                 // 还没有作品时点空白处也能收起工具条，有了就由画面自己处理
                 Color(AmbientView.base).onTapGesture { showsTools = false }
                 pages(isLocked: theater) { m, isCurrent in
-                    FeedPager(model: m, isFront: isCurrent && isFront, scene: scenePhase, isClean: isClean && isCurrent, isImmersive: isImmersive && isCurrent, canZoom: fold == nil && !showsPanel && !writes,
+                    FeedPager(model: m, isFront: isCurrent && isFront, scene: scenePhase, isClean: isClean && isCurrent, canZoom: fold == nil && !showsPanel && !writes,
                               // 键盘也算在 safe.bottom 里，画面不跟着它动
                               safe: UIEdgeInsets(top: safe.top, left: safe.leading, bottom: min(safe.bottom, 40), right: fold == nil || side == 0 ? rail : side),
                               // 面板直接盖在画面上，画面不动。只有半折时才分成两半，各占一边
@@ -103,7 +98,6 @@ struct WatchScreen: View {
                               isScrollEnabled: isWide || fold != nil || !showsPanel,
                               onDoubleTap: like, onTap: tapped,
                               onSpread: { withAnimation(Self.shrink) { isClean = true; showsTools = false; readsAll = false } },
-                              onEnterClean: { withAnimation(Self.shrink) { isClean = true; showsTools = false; readsAll = false } },
                               onZoom: { on in if isZoomed != on { withAnimation(Self.shrink) { isZoomed = on } } },
                               onExitClean: { withAnimation(Self.shrink) { isClean = false; isZoomed = false } },
                               topGap: showsChannels ? 50 : 0)
@@ -112,7 +106,7 @@ struct WatchScreen: View {
                     HeartLayer(hearts: hearts)
                 }
                 if isMain, router.stream == .nearby, Locator.shared.city == nil { CityMissing() } else { FeedPlaceholder(model: model) }
-                if fold == nil, let post = model.current, !isImmersive {
+                if fold == nil, let post = model.current {
                     let box = CGSize(width: width, height: full)
                     let media = FeedCell.mediaSize(post, in: box, strip: rail).width
                     // 画面铺到系统栏底下时，玻璃条也跟着放宽；那一栏只占上半截
@@ -125,7 +119,7 @@ struct WatchScreen: View {
                         }
                         if !hidesText, !post.words.isEmpty {
                             CaptionText(post: post, isOpen: readsAll, hit: $captionHit).id(post.id).padding(.horizontal, 6)
-                                .transition(.opacity)
+                                .padding(.trailing, !hasStrip && (width - 460) / 2 <= CornerButtons.size.width + 24 ? CornerButtons.size.width + 4 : 0).transition(.opacity)
                         }
                         if post.isGallery, !docks, !isClean { PageBar(clock: model.pool.clock).padding(.horizontal, 16).allowsHitTesting(false) }
                         if writes {
@@ -136,7 +130,7 @@ struct WatchScreen: View {
                                 .matchedTransitionSource(id: "panel", in: glass)
                                 .transition(.blurReplace)
                         } else {
-                            GlassBar(post: post, model: model, isCompact: theater && !isLive, isMain: isMain, clean: clean, locksSpeed: locksSpeed, press: hasStrip ? nil : press, isToolsUp: isToolsUp, toolEnabled: sheetHeight <= 40 && !writes && scrub == nil, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) {
+                            GlassBar(post: post, model: model, isCompact: theater && !isLive, clean: clean, locksSpeed: locksSpeed, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) {
                                 // 横着没有地方放评论
                                 guard !theater || isLive else { return }
                                 opened(post)
@@ -151,7 +145,7 @@ struct WatchScreen: View {
                     .animation(.smooth(duration: 0.25), value: post.id)
                     .animation(.smooth(duration: 0.2), value: scrub == nil)
                         // 竖屏视频两边空着的时候，玻璃条收在画面里面
-                        .frame(maxWidth: isWide ? docks ? Self.sideWidth : min(CGFloat(glassBarWidth), 380) : barWidth(media, in: box.width - strip), alignment: .leading)
+                        .frame(maxWidth: isWide ? docks ? Self.sideWidth : 340 : barWidth(media, in: box.width - strip), alignment: .leading)
                         .padding(.horizontal, 12)
                         // 系统栏在左边时，面板要让开它；胶囊矮，碰不到
                         .padding(.leading, docks ? safe.leading : 0)
@@ -166,18 +160,18 @@ struct WatchScreen: View {
                         .animation(.smooth(duration: 0.35), value: hidesBar)
                 }
                 // 玻璃条被面板盖住，或者在半折的另一半时，图集的进度留在图下面
-                if !isImmersive, fold != nil || below > 40 || docks, model.current?.isGallery == true {
+                if fold != nil || below > 40 || docks, model.current?.isGallery == true {
                     PageBar(clock: model.pool.clock).frame(maxWidth: 240).padding(.horizontal, 24)
                         .padding(.leading, docks ? Self.sideWidth + 12 + safe.leading : 0)
                         .padding(.trailing, fold == nil ? safe.trailing : side)
                         // 当书拿时底下还有进度条，让到它上面
-                        .padding(.bottom, below > 40 ? below + 12 : docks ? Self.barBottom(safe) : Self.barBottom(safe) + CGFloat(glassBarHeight) + 4)
+                        .padding(.bottom, below > 40 ? below + 12 : docks ? Self.barBottom(safe) : Self.barBottom(safe) + 56)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
                         .transition(.opacity)
                 }
                 // 玻璃条被面板盖住的时候，倍速提示浮在画面上
-                if !isImmersive, let b = model.pool.boost, below > 40 || docks {
+                if let b = model.pool.boost, below > 40 || docks {
                     SpeedLabel(speed: b, locks: locksSpeed).padding(.horizontal, 18).frame(height: 44).glassEffect(.regular, in: .capsule)
                         .padding(.top, safe.top + 12).padding(.trailing, safe.trailing)
                         .frame(maxHeight: .infinity, alignment: .top)
@@ -240,18 +234,25 @@ struct WatchScreen: View {
                   .padding(.horizontal, 14)
                   .padding(.top, safe.top + 2)
                   .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-              } else if isMain, !theater, !isImmersive {
+              } else if isMain, !theater {
                   StreamFlash(stream: router.stream, isSwiping: isSwiping)
                       .position(x: (width - safe.trailing + safe.leading) / 2, y: press.barY)
               }
-              // 工具/返回在玻璃条最右边（见 GlassBar），底部只留这一条；有侧栏时按钮在系统工具栏里
-              if !isImmersive { WatchTools(model: model, isMain: isMain, press: press, namesOnRight: press.center.x < width / 2,
-                         room: hasStrip ? full - press.center.y - (isWide ? 0 : Self.barBottom(safe) + CGFloat(glassBarHeight) - 10) : press.center.y, opensUp: !hasStrip, isOpen: $showsTools) { up in
+              if !hasStrip, !isClean, !theater {
+                  // 胶囊旁边放得下就和它齐平，放不下就在它上面；桌面那样立着时在上半屏的画面角上
+                  let isBeside = (width - 460) / 2 > CornerButtons.size.width + 24
+                  let bottom = fold.map { $0.first.maxY - 20 } ?? full - Self.barBottom(safe) - (isBeside ? 0 : 54 + 12)
+                  CornerButtons(press: press, isOpen: isToolsUp, title: isMain ? "消息" : "返回", symbol: isMain ? "bubble" : "chevron.backward",
+                                badge: isMain ? router.allUnread : 0, isShown: sheetHeight <= 40 && !writes && scrub == nil) { isMain ? router.open(.messages) : router.back() }
+                      .position(x: width - (isBeside ? 20 : 12) - CornerButtons.size.width / 2, y: bottom - CornerButtons.size.height / 2)
+              }
+              WatchTools(model: model, isMain: isMain, press: press, namesOnRight: press.center.x < width / 2,
+                         room: hasStrip ? full - press.center.y - (isWide ? 0 : Self.barBottom(safe) + 54 - 10) : press.center.y, opensUp: !hasStrip, isOpen: $showsTools) { up in
                   isToolsUp = up
                   // 从底下长上来的面板会盖住工具条；停在旁边的不碍事
                   if up, !isWide { showsPanel = false }
               }
-              .position(press.center) }
+              .position(press.center)
               // 单独进来看的横屏视频：右上角放全屏入口（主流那条在频道栏旁边）
               if !isMain, isWideVideo, Orientation.shared.isSlab, !theater, !isClean, !showsPanel, !writes, sheetHeight <= 40 {
                   theaterEntry
@@ -313,8 +314,6 @@ struct WatchScreen: View {
             }
         }
         .immersive()
-        .statusBarHidden(isImmersive)
-        .persistentSystemOverlays(isImmersive ? .hidden : .automatic)
         .navigationBarBackButtonHidden()
         .navigationBarTitleDisplayMode(.inline)
         .onGeometryChange(for: Bool.self) { Self.isStrip(max($0.safeAreaInsets.leading, $0.safeAreaInsets.trailing)) } action: { hasStrip = $0; showsTools = false }
@@ -423,7 +422,7 @@ struct WatchScreen: View {
     /// 宽屏上的胶囊和评论面板是同一块玻璃：点一下从原地往上长，收起来又缩回胶囊。
     /// 里面的东西贴着上沿走，头像和名字从胶囊里一路升到面板顶上
     private func dock(_ post: Post, isOpen: Bool, height: CGFloat) -> some View {
-        let width: CGFloat = isOpen ? Self.sideWidth : clean?.width(post) ?? min(CGFloat(glassBarWidth), Self.sideWidth), shape = RoundedRectangle(cornerRadius: isOpen ? 32 : CGFloat(glassBarHeight) / 2, style: .continuous)
+        let width: CGFloat = isOpen ? Self.sideWidth : clean?.width(post) ?? 340, shape = RoundedRectangle(cornerRadius: isOpen ? 32 : 27, style: .continuous)
         return ZStack(alignment: .topLeading) {
             if isOpen {
                 // 一开始就按最终大小排好，长的过程里不重排
@@ -432,12 +431,12 @@ struct WatchScreen: View {
                     .frame(width: Self.sideWidth, height: height)
                     .transition(.opacity)
             } else {
-                GlassBar(post: post, model: model, isMain: isMain, clean: clean, hasGlass: false, locksSpeed: locksSpeed, press: hasStrip ? nil : press, isToolsUp: isToolsUp, toolEnabled: !writes && scrub == nil, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) { opened(post) }
+                GlassBar(post: post, model: model, clean: clean, hasGlass: false, locksSpeed: locksSpeed, scrub: $scrub, burst: { hearts.pop(at: $0, size: 40) }) { opened(post) }
                     .frame(width: width)
                     .transition(.opacity)
             }
         }
-        .frame(width: width, height: isOpen ? height : CGFloat(glassBarHeight), alignment: .topLeading)
+        .frame(width: width, height: isOpen ? height : isClean ? 44 : 54, alignment: .topLeading)
         .clipShape(shape)
         .glassEffect(.regular.tint(.black.opacity(isOpen ? 0.28 : 0)), in: shape)
     }
@@ -462,7 +461,7 @@ struct WatchScreen: View {
                 DanmakuBar { try await model.pool.sendDanmaku($0) } close: { withAnimation(.smooth(duration: 0.3)) { writes = false } }
             } else {
                 if !post.isGallery, post.live == nil { DanmakuSwitch(write: write).padding(.trailing, -20) }
-                GlassBar(post: post, model: model, isCompact: true, isMain: isMain, locksSpeed: locksSpeed, press: hasStrip ? nil : press, isToolsUp: isToolsUp, toolEnabled: !writes && scrub == nil, scrub: $scrub) {}
+                GlassBar(post: post, model: model, isCompact: true, locksSpeed: locksSpeed, scrub: $scrub) {}
                 step("上一条", "chevron.up", -1).disabled(model.index == 0)
                 step("下一条", "chevron.down", 1)
             }
@@ -476,12 +475,9 @@ struct WatchScreen: View {
             .glassEffect(.regular, in: .circle)
     }
 
-    /// 画面差不多和屏幕一样宽时，左右边跟画面对齐；画面窄就收在它里面。
-    /// 用户调的宽度是上限：调小就按调的来，调大最多到屏幕宽减两边留白
+    /// 画面差不多和屏幕一样宽时，左右边跟画面对齐；画面窄就收在它里面
     private func barWidth(_ media: CGFloat, in stage: CGFloat) -> CGFloat {
-        let base: CGFloat = media > stage - 60 ? 340 : min(max(media - 24, 300), 340)
-        let want = CGFloat(glassBarWidth)
-        return want <= 340 ? min(base, want) : min(want, max(stage - 24, 260))
+        media > stage - 60 ? 460 : min(max(media - 24, 300), 460)
     }
 
     // MARK: 轮盘

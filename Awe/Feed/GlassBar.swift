@@ -2,7 +2,7 @@
 import AweCore
 import SwiftUI
 
-/// 画面上唯一的一条玻璃，底部也只有这一条：工具/返回都在条的最右边。
+/// 画面上唯一的一条玻璃。
 /// 从左往右填的亮色就是播放进度，横着拖是快进，点一下或往上拉是打开作品面板。
 /// 清屏时还是这一条，原地缩短，只留退出、时间、暂停和倍速；画面放大停住以后只有还原
 struct GlassBar: View {
@@ -11,38 +11,27 @@ struct GlassBar: View {
         let exit: () -> Void
         let restore: () -> Void
         /// 宽度写死，拖进度、按倍速时换了字也不跳
-        func width(_ post: Post) -> CGFloat { isZoomed ? 96 : post.live != nil ? 44 : post.isGallery ? 132 : 220 }
+        func width(_ post: Post) -> CGFloat { isZoomed ? 96 : post.live != nil ? 44 : post.isGallery ? 132 : 256 }
     }
     let post: Post
     let model: FeedModel
     /// 面板停在旁边时，作者和文案都在面板里，这里只留时间
     var isCompact = false
-    /// 主界面才在条上放消息键（别处点进来没有）
-    var isMain = false
     var clean: Clean?
     /// 外面已经有玻璃了（宽屏上和面板共用一块），自己就不再垫
     var hasGlass = true
     /// 按住倍速时已经滑到锁定的位置
     var locksSpeed = false
-    /// 工具键的手指登记。没有侧栏时工具/返回在条的最右边；有侧栏时不传，按钮在系统工具栏里
-    var press: ToolPress?
-    /// 工具条正开着，工具键变 ✕
-    var isToolsUp = false
-    /// 现在能不能按工具（面板盖着、写弹幕、拖进度时不能）
-    var toolEnabled = true
     @Binding var scrub: Double?
     /// 点赞键上冒爱心，给的是「watch」里的位置
     var burst: (CGPoint) -> Void = { _ in }
     let open: () -> Void
-    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
     @Environment(AweClient.self) private var client
     @Environment(Router.self) private var router
     @State private var from: Double = 0
     @State private var heart = CGRect.zero
     @State private var axis: Axis?
     @State private var width: CGFloat = 1
-    /// 工具键上次登记的位置，暂时藏起来又回来时照它恢复登记
-    @State private var toolFrame = CGRect.zero
 
     private var canScrub: Bool { post.live == nil && !post.isGallery }
     /// 正在横着拖，一张张翻图
@@ -59,25 +48,21 @@ struct GlassBar: View {
             } else if let clean {
                 cleanKeys(clean).transition(.blurReplace)
             } else if flips || (isCompact && canFlip) {
-                HStack(spacing: 0) {
-                    PageCount(clock: model.pool.clock, isLarge: true).frame(maxWidth: .infinity)
-                    if isCompact { toolKeys }
-                }
-                .transition(.blurReplace)
+                PageCount(clock: model.pool.clock, isLarge: true).frame(maxWidth: .infinity).transition(.blurReplace)
             } else if isCompact, !post.isGallery {
-                HStack(spacing: 0) {
-                    ScrubTime(clock: model.pool.clock, time: nil)
-                    toolKeys
-                }
-                .transition(.blurReplace)
+                ScrubTime(clock: model.pool.clock, time: nil)
+                    .transition(.blurReplace)
             } else {
-                HStack(spacing: 6) {
-                    Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: min(28, CGFloat(glassBarHeight) - 12)) }
+                HStack(spacing: 11) {
+                    Button { router.open(.author(post.author)) } label: { Avatar(url: post.author.avatar, size: 36) }
                         .buttonStyle(.plain)
                         .accessibilityLabel("\(post.author.name)的主页")
-                    Text(post.author.name).font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(post.author.name).font(.callout.weight(.semibold))
+                        PostMeta(post: post).font(.caption).foregroundStyle(.white.opacity(0.65))
+                    }
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     if canScrub { PlayedTime(clock: model.pool.clock).padding(.trailing, -6) }
                     if canFlip { PageCount(clock: model.pool.clock).padding(.trailing, -6) }
                     // 锁定的倍速要能点回正常，和能不能拖进度无关（短视频 canScrub=false 时也得有，否则锁了就回不去）
@@ -85,7 +70,7 @@ struct GlassBar: View {
                         Button { model.pool.rate = 1 } label: {
                             Text(model.pool.rate.speed).font(.footnote.weight(.semibold)).monospacedDigit()
                                 .padding(.horizontal, 9).frame(height: 26).background(.white.opacity(0.18), in: .capsule)
-                                .frame(height: max(CGFloat(glassBarHeight) - 4, 32)).contentShape(.rect)
+                                .frame(height: 48).contentShape(.rect)
                         }
                         .buttonStyle(.plain).padding(.trailing, -8)
                         .transition(.scale.combined(with: .opacity))
@@ -94,11 +79,11 @@ struct GlassBar: View {
                     if post.live == nil {
                         Button { if r.pokeLike(post, client: client, router: router) { burst(CGPoint(x: heart.midX, y: heart.minY - 14)) } } label: {
                             Image(systemName: r.isLiked ? "heart.fill" : "heart")
-                                .font(.system(size: 18, weight: .medium))
+                                .font(.system(size: 22, weight: .medium))
                                 .foregroundStyle(r.isLiked ? Color.brand : .white)
                                 .contentTransition(.symbolEffect(.replace))
                                 .symbolEffect(.bounce, options: .speed(1.6), value: r.pokes)
-                                .frame(width: 36, height: max(CGFloat(glassBarHeight) - 4, 32))
+                                .frame(width: 48, height: 48)
                                 .contentShape(.circle)
                         }
                         .buttonStyle(.plain)
@@ -107,19 +92,14 @@ struct GlassBar: View {
                         .accessibilityValue(r.likes.short)
                         .accessibilityAddTraits(r.isLiked ? .isSelected : [])
                     }
-                    if isMain {
-                        barKey("bubble", "消息", badge: router.allUnread) { router.open(.messages) }
-                    }
-                    barKey("gearshape", "设置") { router.open(.settings) }
-                    toolKeys
                 }
                 .id(post.id)
                 .transition(.blurReplace)
             }
         }
         .foregroundStyle(.white)
-        .padding(.leading, clean == nil ? 7 : 0).padding(.trailing, clean == nil ? 2 : 0)
-        .frame(height: CGFloat(glassBarHeight))
+        .padding(.leading, clean == nil ? 9 : 0).padding(.trailing, clean == nil ? 4 : 0)
+        .frame(height: isCompact || clean != nil ? 44 : 54)
         .background { if canScrub, clean?.isZoomed != true { BarFill(clock: model.pool.clock, scrub: scrub) } }
         .clipShape(.capsule)
         .contentShape(.capsule)
@@ -135,56 +115,6 @@ struct GlassBar: View {
         .sensoryFeedback(.selection, trigger: scrub == nil)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "打开详情", open)
-        .onChange(of: toolShown) {
-            if toolShown, !toolFrame.isEmpty { press?.corner = toolFrame; press?.center = CGPoint(x: toolFrame.midX, y: toolFrame.midY) }
-            else if !toolShown { press?.corner = nil }
-        }
-        .onDisappear { press?.corner = nil }
-    }
-
-    /// 工具键现在露不露面：清屏、按住倍速、拖进度时条里换了内容，工具键不在
-    private var toolShown: Bool { press != nil && toolEnabled && clean == nil && model.pool.boost == nil && scrub == nil && !flips }
-
-    /// 条最右边的工具键（非主界面再加一颗返回）。手指由 BarPress 接：点一下展开，按住往上滑松手选中，
-    /// 所以这里只登记位置，不自己处理点按；旁白走 accessibilityAction
-    @ViewBuilder private var toolKeys: some View {
-        if let press {
-            Image(systemName: isToolsUp ? "xmark" : "slider.horizontal.3")
-                .font(.system(size: 18, weight: .medium))
-                .contentTransition(.symbolEffect(.replace))
-                .overlay(alignment: .topTrailing) { if !isToolsUp, Updater.shared.hasNews { NewsDot().offset(x: 3, y: -4) } }
-                .frame(width: 32, height: max(CGFloat(glassBarHeight) - 4, 32)).contentShape(.rect)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("watch")) } action: { frame in
-                    guard !frame.isEmpty else { return }
-                    toolFrame = frame
-                    guard toolShown else { return }
-                    press.corner = frame
-                    press.center = CGPoint(x: frame.midX, y: frame.midY)
-                }
-                .accessibilityElement().accessibilityAddTraits(.isButton)
-                .accessibilityLabel(isToolsUp ? "收起工具" : "工具").accessibilityAction { press.tap() }
-            if !isMain {
-                barKey("chevron.backward", "返回") { router.back() }
-            }
-        }
-    }
-
-    /// 条右边的图标键：消息、设置。角标只叠在图标上，不撑宽
-    private func barKey(_ symbol: String, _ title: String, badge: Int = 0, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 19, weight: .medium))
-                .overlay(alignment: .topTrailing) {
-                    if badge > 0 {
-                        Text(badge > 99 ? "99+" : "\(badge)").font(.system(size: 9, weight: .semibold)).monospacedDigit().foregroundStyle(.white)
-                            .padding(.horizontal, 3).frame(minWidth: 14, minHeight: 14).background(Color.brand, in: .capsule).fixedSize().offset(x: 10, y: -8)
-                    }
-                }
-                .frame(width: 32, height: max(CGFloat(glassBarHeight) - 4, 32)).contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityValue(badge > 0 ? "\(badge) 条未读" : "")
     }
 
     @ViewBuilder private func cleanKeys(_ clean: Clean) -> some View {
@@ -193,17 +123,17 @@ struct GlassBar: View {
             Button(action: clean.restore) { Text("还原").font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, maxHeight: .infinity).contentShape(.rect) }.buttonStyle(.plain)
         } else {
             HStack(spacing: 0) {
-                Button("退出清屏", systemImage: "xmark", action: clean.exit).buttonStyle(CleanKey(height: CGFloat(glassBarHeight)))
+                Button("退出清屏", systemImage: "xmark", action: clean.exit).buttonStyle(CleanKey())
                 if canFlip { PageCount(clock: pool.clock).frame(maxWidth: .infinity).padding(.trailing, 14) }
                 if canScrub {
                     PlayedTime(clock: pool.clock).frame(maxWidth: .infinity)
-                    Button(pool.clock.isPaused ? "播放" : "暂停", systemImage: pool.clock.isPaused ? "play.fill" : "pause.fill") { pool.togglePause() }.buttonStyle(CleanKey(height: CGFloat(glassBarHeight)))
+                    Button(pool.clock.isPaused ? "播放" : "暂停", systemImage: pool.clock.isPaused ? "play.fill" : "pause.fill") { pool.togglePause() }.buttonStyle(CleanKey())
                     Menu {
                         Picker("倍速", selection: Binding(get: { pool.rate }, set: { pool.rate = $0 })) {
                             ForEach(Set([0.5, 0.75, 1, 1.25, 1.5, 2, 3, pool.rate] as [Float]).sorted(), id: \.self) { Text($0 == 1 ? "正常" : $0.speed).tag($0) }
                         }
                     } label: {
-                        Text(pool.rate.speed).font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 46, height: CGFloat(glassBarHeight)).contentShape(.rect)
+                        Text(pool.rate.speed).font(.footnote.weight(.semibold)).monospacedDigit().frame(width: 46, height: 44).contentShape(.rect)
                     }
                     .buttonStyle(.plain).padding(.trailing, 4).accessibilityLabel("倍速")
                 }
@@ -243,10 +173,9 @@ struct GlassBar: View {
 
 /// 清屏那条里的一颗
 private struct CleanKey: ButtonStyle {
-    var height: CGFloat = 44
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.labelStyle(.iconOnly).font(.system(size: 15, weight: .semibold)).contentTransition(.symbolEffect(.replace))
-            .opacity(configuration.isPressed ? 0.5 : 1).frame(width: 44, height: height).contentShape(.rect)
+            .opacity(configuration.isPressed ? 0.5 : 1).frame(width: 44, height: 44).contentShape(.rect)
     }
 }
 

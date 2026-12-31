@@ -19,7 +19,7 @@ final class Updater {
     }
 
     static let current = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-    private static let repo = "inecekk/Awe"
+    private static let repo = "huami1314/Awe"
     /// 比现在新的版本号
     private(set) var latest: String?
     private var seen = UserDefaults.standard.string(forKey: "update.seen") { didSet { UserDefaults.standard.set(seen, forKey: "update.seen") } }
