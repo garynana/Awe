@@ -11,7 +11,7 @@
 
 第三方抖音客户端，适配 iPhone Duo 与普通 iPhone。
 
-本仓库 fork 自 [huami1314/Awe](https://github.com/huami1314/Awe)，已合并上游 1.1.1（横屏全屏、顶部频道栏、长按轮盘、画中画续播等），并保留 fork 的沉浸模式与单条细玻璃条。
+本仓库 fork 自 [huami1314/Awe](https://github.com/huami1314/Awe)，已合并上游 1.1.2 及之后的新提交（频道胶囊菜单、双指捏合进双列、横屏全屏、顶部频道栏等），并保留 fork 的沉浸模式与单条细玻璃条。
 
 > **测试环境**：iPhone Duo、iPhone 18 Pro Max · iOS `27.2`
 
