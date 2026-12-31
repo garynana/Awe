@@ -534,6 +534,56 @@ struct WatchScreen: View {
         if petals.indices.contains(m) { petals[m].run() }
     }
 
+    // MARK: 轮盘
+
+    /// 轮盘上的四颗：清晰度（点一下切下一档）、听抖音、保存、不感兴趣
+    private func wheelPetals(_ post: Post) -> [WheelPetal] {
+        let tools = PostTools(post: post, model: model, client: client, router: router)
+        let q = model.pool.clock.pendingQuality ?? model.pool.clock.quality
+        return [
+            // 清晰度松手后单独弹档位（见 wheelEnded），这里不直接动作
+            WheelPetal(icon: "sparkles.tv", title: "清晰度", value: q.title, run: {}),
+            WheelPetal(icon: "headphones", title: "听抖音") { isMain ? router.listen(router.stream) : router.listen(model) },
+            WheelPetal(icon: "square.and.arrow.down", title: "保存", run: tools.save),
+            WheelPetal(icon: "hand.thumbsdown", title: "不感兴趣", run: tools.dislike),
+        ]
+    }
+
+    private func wheelBegan(_ p: CGPoint, width: CGFloat, full: CGFloat) {
+        guard !isClean, !showsPanel, let post = model.current, !post.isGallery, post.live == nil else { return }
+        // 圆心收一收，让四颗都落在屏幕里
+        let edge = VideoWheel.radius + 70
+        wheelPostID = post.id
+        wheelCenter = CGPoint(x: min(max(p.x, edge), width - edge), y: min(max(p.y, edge), full - edge))
+        wheelMain = nil
+    }
+
+    private func wheelMoved(_ p: CGPoint) {
+        guard let c = wheelCenter else { return }
+        wheelMain = VideoWheel.pick(center: c, finger: p)
+    }
+
+    private func cancelWheel() {
+        wheelCenter = nil
+        wheelMain = nil
+        wheelPostID = nil
+        qualityAt = nil
+    }
+
+    private func wheelEnded(_ committed: Bool) {
+        let center = wheelCenter, m = wheelMain
+        let postID = wheelPostID
+        cancelWheel()
+        guard committed, isFront, scenePhase == .active, let post = model.current, post.id == postID, let m else { return }
+        // 清晰度：松手后弹档位条让你选；其余直接执行
+        if m == 0, !post.qualities.isEmpty {
+            withAnimation(.smooth(duration: 0.2)) { qualityAt = center?.y }
+            return
+        }
+        let petals = wheelPetals(post)
+        if petals.indices.contains(m) { petals[m].run() }
+    }
+
     private func closePanel() {
         isClosing = true
         sheetHeight = 0
