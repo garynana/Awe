@@ -27,6 +27,7 @@ struct FeedPager: UIViewControllerRepresentable {
     /// 位置从画面左上角算起
     var onTap: (Post, CGPoint) -> Bool
     var onSpread: () -> Void = {}
+    var onEnterClean: () -> Void = {}
     var onZoom: (Bool) -> Void = { _ in }
     var onExitClean: () -> Void = {}
     /// 顶部频道栏占的高度，弹幕往下让开
@@ -38,6 +39,7 @@ struct FeedPager: UIViewControllerRepresentable {
         vc.onDoubleTap = onDoubleTap
         vc.onTap = onTap
         vc.onSpread = onSpread
+        vc.onEnterClean = onEnterClean
         vc.onZoom = onZoom
         vc.onExitClean = onExitClean
         vc.isImmersive = isImmersive
@@ -71,6 +73,7 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
     var onTap: ((Post, CGPoint) -> Bool)?
 
     var onSpread: (() -> Void)?
+    var onEnterClean: (() -> Void)?
     var onZoom: ((Bool) -> Void)?
     var onExitClean: (() -> Void)?
     var isImmersive = false {
@@ -188,6 +191,7 @@ final class FeedPagerController: UIViewController, UICollectionViewDelegate {
             cell.onExitClean = { [weak self] in self?.onExitClean?() }
             cell.canZoom = self.canZoom
             cell.onSpread = { [weak self] in self?.isZooming = true; self?.onSpread?() }
+            cell.onEnterClean = { [weak self] in self?.onEnterClean?() }
             cell.onZoom = { [weak self] on in self?.isZooming = on; self?.onZoom?(on) }
             cell.onExitClean = { [weak self] in self?.isZooming = false; self?.onExitClean?() }
             cell.video.onSwap = { [weak self] in self?.aimPiP() }

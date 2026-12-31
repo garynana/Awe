@@ -13,6 +13,8 @@ struct SettingsScreen: View {
     @AppStorage(PlaybackSettings.immersiveKey) private var immersive = true
     // 默认开；旧版 fork 的开关值由 AutoPlay.on 带过来
     @AppStorage("play.autonext") private var autoNext = AutoPlay.on
+    @AppStorage(PlaybackSettings.glassBarWidthKey) private var glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
 
     var body: some View {
         Form {
@@ -25,10 +27,28 @@ struct SettingsScreen: View {
                 Section {
                     Toggle("沉浸模式", isOn: $immersive).tint(.green)
                     Toggle("自动连播", isOn: $autoNext).tint(.green)
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("玻璃条宽度", value: "\(Int(glassBarWidth))")
+                        Slider(value: $glassBarWidth, in: PlaybackSettings.glassBarWidthRange, step: 4)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("玻璃条高度", value: "\(Int(glassBarHeight))")
+                        Slider(value: $glassBarHeight, in: PlaybackSettings.glassBarHeightRange, step: 2)
+                    }
+                    // 预览：高度按实际值，宽度按比例缩到这一行里
+                    Capsule().fill(.white.opacity(0.18))
+                        .frame(width: min(CGFloat(glassBarWidth), 320), height: CGFloat(glassBarHeight))
+                        .overlay { Text("玻璃条").font(.footnote).foregroundStyle(.secondary) }
+                        .frame(maxWidth: .infinity)
+                    Button("恢复默认尺寸") {
+                        glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+                        glassBarHeight = PlaybackSettings.glassBarDefaultHeight
+                    }
+                    .disabled(glassBarWidth == PlaybackSettings.glassBarDefaultWidth && glassBarHeight == PlaybackSettings.glassBarDefaultHeight)
                 } header: {
                     Text("播放")
                 } footer: {
-                    Text("沉浸模式：双指放大后隐藏全部界面与状态栏，双指点按退出。自动连播：视频播完自动翻到下一条，沉浸时也连播。")
+                    Text("沉浸模式：双指放大或双指点按后隐藏全部界面与状态栏，双指点按或捏回退出。自动连播：视频播完自动翻到下一条，沉浸时也连播。玻璃条尺寸即时生效；清屏时宽度仍自动缩短，高度跟随这里的设置。")
                 }
                 Section {
                     Picker("推荐来源", selection: $source) {

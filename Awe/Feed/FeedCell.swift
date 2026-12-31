@@ -36,6 +36,8 @@ final class FeedCell: UICollectionViewCell {
     var onDoubleTap: ((CGPoint) -> Void)?
     /// 沉浸中双指点按或捏回：退出清屏
     var onExitClean: (() -> Void)?
+    /// 普通状态双指点按：直接进清屏/沉浸（双指放大之外的可靠入口）
+    var onEnterClean: (() -> Void)?
     var isImmersive = false
 
     override init(frame: CGRect) {
@@ -72,7 +74,7 @@ final class FeedCell: UICollectionViewCell {
 
     @objc private func tapped(_ g: UITapGestureRecognizer) { if closesOnTap || !poke.isBusy { onTap?(g.location(in: self)) } }
 
-    @objc private func twoTapped() { if isClean { onExitClean?() } }
+    @objc private func twoTapped() { if isClean { onExitClean?() } else { onEnterClean?() } }
 
     func configure(_ p: Post) {
         guard post?.id != p.id else { return }
