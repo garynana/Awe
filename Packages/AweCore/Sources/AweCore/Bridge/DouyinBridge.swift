@@ -1334,7 +1334,10 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         music: (a.music && a.music.title) || '',
         musicURL: galleryMusic(a),
         musicID: (a.music && (a.music.id_str || (a.music.id != null ? String(a.music.id) : ''))) || null,
-        mixID: (a.mix_info && a.mix_info.mix_id) ? String(a.mix_info.mix_id) : null,
+        mixID: (() => {
+          const id = a.mix_info?.mix_id_str ?? a.mix_info?.mix_id;
+          return (typeof id === 'string' && /^[0-9]+$/.test(id) && id !== '0') || (Number.isSafeInteger(id) && id > 0) ? String(id) : null;
+        })(),
         mixName: (a.mix_info && a.mix_info.mix_name) || null,
         userDigged: a.user_digged ? 1 : 0,
         isCollect: (a.is_collect || a.is_collected || (a.collect_stat === 1)) ? 1 : 0,

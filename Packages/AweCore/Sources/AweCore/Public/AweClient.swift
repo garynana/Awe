@@ -303,6 +303,24 @@ public final class AweClient {
         return try await page { try await bridge.userPosts(sec, cursor: cursor ?? "0") }
     }
 
+    public func episodes(of post: Post, cursor: String?) async throws -> Page<Post> {
+        guard let id = post.seriesID else { throw AweError.failed("未找到合集") }
+        let title = post.seriesTitle
+        let session = generation
+        let result = try await page {
+            var r = try await bridge.episodes(id, cursor: cursor ?? "0")
+            // Missing mix metadata is common in the list response; never relabel another known collection.
+            r.items = r.items.filter { $0.mixID == nil || $0.mixID == id }
+            for i in r.items.indices {
+                r.items[i].mixID = id
+                r.items[i].mixName = title
+            }
+            return r
+        }
+        guard session == generation else { throw CancellationError() }
+        return result
+    }
+
     public func library(_ kind: Library, _ cursor: String?) async throws -> Page<Post> {
         try await page { try await bridge.myList(kind.kind, cursor: cursor ?? "0") }
     }

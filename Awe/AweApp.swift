@@ -51,6 +51,7 @@ enum Route: Hashable {
     case feed
     /// 全屏看一条流。命名空间是它从哪面墙上放大出来的
     case watch(FeedModel, Namespace.ID)
+    case series(FeedModel)
     /// 直播间、转场来源和本次进房借用的预览
     case live(LiveRoom, profile: Namespace.ID? = nil, preview: LivePreviewHandoff? = nil)
     case post(String)
@@ -121,7 +122,7 @@ final class Router {
     func open(_ r: Route) { if path.last != r { path.append(r) } }
     /// 看视频和直播时，盖上来的东西也用深色
     var isImmersive: Bool {
-        switch path.last { case .feed, .watch, .live, .post, .listen: true; default: false }
+        switch path.last { case .feed, .watch, .series, .live, .post, .listen: true; default: false }
     }
     /// 把一条流当歌单听。没给名字的是首页那几条流
     func listen(_ model: FeedModel) { listen(.list(model, model.name)) }
@@ -207,6 +208,8 @@ struct RootView: View {
             let model = router.model(router.stream)
             WatchScreen(model: model, isFront: router.path.last == route, isMain: true)
                 .navigationTransition(.zoom(sourceID: router.fromPill ? "pill" : model.current?.id ?? "", in: wall))
+        case .series(let model):
+            WatchScreen(model: model, isFront: router.path.last == route).id(ObjectIdentifier(model))
         case .watch(let model, let from):
             WatchScreen(model: model, isFront: router.path.last == route)
                 .navigationTransition(.zoom(sourceID: model.current?.id ?? "", in: from))

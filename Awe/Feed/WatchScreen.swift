@@ -25,6 +25,7 @@ struct WatchScreen: View {
     @State private var wheelCenter: CGPoint?
     @State private var wheelPostID: String?
     @State private var wheelMain: Int?
+    @State private var selectedSeries: FeedModel?
     /// 松手落在清晰度上之后，档位条出现在这个高度（nil = 不显示）
     @State private var qualityAt: CGFloat?
     /// 文案展开了，和它能点的范围
@@ -297,6 +298,27 @@ struct WatchScreen: View {
                         .background { SheetClosing { closePanel() } }
                 }
             }
+        }
+        .sheet(item: Binding(get: { model.selectingSeries }, set: { model.selectingSeries = $0 }), onDismiss: {
+            guard let next = selectedSeries else { return }
+            selectedSeries = nil
+            if case .series(let current) = router.path.last, current === model {
+                var path = router.path
+                path[path.count - 1] = .series(next)
+                router.path = path
+            } else {
+                router.open(.series(next))
+            }
+        }) { post in
+            EpisodePanel(post: post) { next in
+                selectedSeries = next
+                model.selectingSeries = nil
+            }
+            .presentationDetents([.fraction(mediaPanelFraction), .fraction(0.98)])
+            .presentationDragIndicator(.visible)
+            .preferredColorScheme(.dark)
+            .quietSheet(dim: 0.28)
+            .presentationContentInteraction(.scrolls)
         }
         .background(Color(AmbientView.base))
         .overlay {
@@ -702,5 +724,89 @@ private struct WallPinch: UIViewRepresentable {
             default: break
             }
         }
+    }
+}
+
+/// Choose the first or a specific episode, keeping pagination solely within this collection.
+private struct EpisodePanel: View {
+    let post: Post
+    let play: (FeedModel) -> Void
+    @State private var episodes: Paged<Post>
+    @Environment(\.dismiss) private var dismiss
+
+    init(post: Post, play: @escaping (FeedModel) -> Void) {
+        self.post = post
+        self.play = play
+        _episodes = State(initialValue: Paged<Post> { cursor in
+            try await AweClient.shared.episodes(of: post, cursor: cursor)
+        })
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(post.seriesTitle).font(.headline).lineLimit(2)
+                Spacer()
+                Button { dismiss() } label: { Image(systemName: "xmark").frame(width: 36, height: 36) }
+                    .buttonStyle(.plain).accessibilityLabel("关闭")
+            }
+            if !episodes.items.isEmpty {
+                Button { select(0) } label: {
+                    Label("从头顺序播放", systemImage: "play.fill")
+                        .font(.subheadline.bold()).frame(maxWidth: .infinity).padding(.vertical, 6)
+                }.buttonStyle(.glass)
+            }
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(Array(episodes.items.enumerated()), id: \.element.id) { i, item in
+                        row(item, i)
+                    }
+                    if let error = episodes.error {
+                        Text(error.localizedDescription).font(.footnote)
+                        Button("重新加载") { Task { await episodes.retry() } }.buttonStyle(.glass)
+                    } else if episodes.hasMore {
+                        if episodes.isLoading {
+                            ProgressView().padding()
+                        } else {
+                            Button("加载更多分集") { Task { await episodes.loadMore() } }.buttonStyle(.glass)
+                        }
+                    } else if episodes.items.isEmpty {
+                        Text("暂无可播放的分集").foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 18).padding(.top, 22)
+        .task { if !episodes.hasLoaded { await episodes.loadMore() } }
+    }
+
+    private func row(_ item: Post, _ i: Int) -> some View {
+        let current = item.id == post.id
+        return Button { select(i) } label: {
+            HStack(spacing: 12) {
+                Text("\(i + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(item.words.isEmpty ? "第 \(i + 1) 集" : item.words)
+                    .font(.subheadline).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                if current { Label("当前", systemImage: "waveform").font(.caption.bold()) }
+            }
+            .padding(.horizontal, 12).frame(minHeight: 56)
+            .background(.white.opacity(current ? 0.18 : 0.055), in: .rect(cornerRadius: 14))
+            .contentShape(.rect)
+        }.buttonStyle(.plain)
+    }
+
+    private func select(_ index: Int) {
+        guard !episodes.isLoading, episodes.items.indices.contains(index) else { return }
+        let source = post
+        let generation = AweClient.shared.generation
+        let next = FeedModel(posts: episodes.items, start: index, cursor: episodes.cursor, hasMore: episodes.hasMore) { cursor in
+            guard generation == AweClient.shared.generation else { throw CancellationError() }
+            let page = try await AweClient.shared.episodes(of: source, cursor: cursor)
+            return (page.items, page.next)
+        }
+        next.isSeries = true
+        next.name = post.seriesTitle
+        play(next)
     }
 }

@@ -39,6 +39,11 @@ public struct Post: Identifiable, Hashable, Sendable {
     let raw: DYAweme
     /// 互动标记所属的会话。磁盘缓存没有可靠的账号信息。
     public let sessionGeneration: Int?
+    public var seriesID: String? {
+        guard let id = raw.mixID, !id.isEmpty, id != "0" else { return nil }
+        return id
+    }
+    public var seriesTitle: String { raw.mixName?.isEmpty == false ? raw.mixName ?? "合集" : "合集" }
 
     init(_ raw: DYAweme, sessionGeneration: Int? = nil) {
         self.raw = raw

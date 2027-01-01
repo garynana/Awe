@@ -67,6 +67,22 @@ struct GlassBar: View {
                     }
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    if canScrub, post.seriesID != nil {
+                        Button { model.selectingSeries = post } label: {
+                            Group {
+                                if width >= 370 && model.pool.rate == 1 {
+                                    Text("合集").font(.caption2.bold())
+                                } else {
+                                    Image(systemName: "rectangle.stack.fill").font(.caption)
+                                }
+                            }
+                            .padding(.horizontal, 7).frame(height: 24)
+                            .background(.white.opacity(0.16), in: .capsule)
+                            .frame(minWidth: 40, minHeight: 44).contentShape(.rect)
+                        }
+                        .buttonStyle(.plain).padding(.horizontal, -5)
+                        .accessibilityLabel("查看合集，" + post.seriesTitle)
+                    }
                     if canScrub { PlayedTime(clock: model.pool.clock).padding(.trailing, -6) }
                     if canFlip { PageCount(clock: model.pool.clock).padding(.trailing, -6) }
                     // 锁定的倍速要能点回正常，和能不能拖进度无关（短视频 canScrub=false 时也得有，否则锁了就回不去）

@@ -24,7 +24,14 @@ final class FeedModel: Hashable {
     private(set) var hasMore = true
     @ObservationIgnored private var loading = false
     /// 换账号或城市后，旧请求不能写回数据或释放新请求的加载锁。
-    @ObservationIgnored private var epoch = 0
+    @ObservationIgnored private(set) var epoch = 0
+    @ObservationIgnored private var pageTask: Task<Void, Never>?
+
+    private func invalidatePage() {
+        epoch += 1
+        pageTask?.cancel()
+        pageTask = nil
+    }
     /// 没看完的留到下次启动接着看
     @ObservationIgnored private var resumes = false
     /// 界面要刷新列表时调用（重新拉取 / 插入 / 删除）
@@ -34,6 +41,8 @@ final class FeedModel: Hashable {
 
     /// 宽屏上打开就带着正文和评论，看图文笔记用
     @ObservationIgnored var opensDetail = false
+    @ObservationIgnored var isSeries = false
+    var selectingSeries: Post?
 
     /// 这条流叫什么，听的时候写在上面
     @ObservationIgnored var name = "这一条"
@@ -160,7 +169,7 @@ final class FeedModel: Hashable {
 
     /// 换了账号：正在看的这条照常放，后面的换成新账号的推荐
     func renew() async {
-        epoch += 1
+        invalidatePage()
         loading = false
         // 换号后留着的这条，评论互动态按旧账号缓存着，清掉让重开时按新账号重拉
         commentCache = nil
@@ -178,7 +187,7 @@ final class FeedModel: Hashable {
     }
 
     func reset() {
-        epoch += 1
+        invalidatePage()
         loading = false
         pool.stop()
         commentCache = nil
@@ -196,14 +205,37 @@ final class FeedModel: Hashable {
     }
 
     func loadMore() async {
+        // Competing prefetch and end-of-episode callers must share one request.
+        guard isSeries else { await appendPage(); return }
+        if let pageTask { await pageTask.value; return }
+        guard !loading, hasMore else { return }
+        let mine = epoch
+        let task = Task { @MainActor [weak self] in
+            guard let self, self.epoch == mine, !Task.isCancelled else { return }
+            await self.appendPage()
+            if self.epoch == mine { self.pageTask = nil }
+        }
+        pageTask = task
+        await task.value
+    }
+
+    private func appendPage() async {
         guard !loading, hasMore else { return }
         loading = true
         let mine = epoch
         defer { if mine == epoch { loading = false } }
-        guard let r = try? await fetch(cursor), mine == epoch else { return }
+        let previousCursor = cursor
+        guard let r = try? await fetch(previousCursor), mine == epoch else { return }
+        guard !isSeries || !Task.isCancelled else { return }
         var seen = Set(posts.map(\.id))
         posts += r.0.filter { seen.insert($0.id).inserted }
-        hasMore = r.1 != nil && !r.0.isEmpty
+        // A series can contain filtered/duplicate rows. Continue only if its cursor advances.
+        // The existing recommendation and other feed behavior is unchanged.
+        if isSeries {
+            hasMore = r.1 != nil && r.1 != previousCursor
+        } else {
+            hasMore = r.1 != nil && !r.0.isEmpty
+        }
         cursor = r.1
         onChange?(false)
     }
