@@ -12,6 +12,8 @@ struct SettingsScreen: View {
     @State private var guest = LiveGuest.shared
     @AppStorage(Appearance.key) private var appearance = 0
     @AppStorage("play.autonext") private var autoNext = false
+    @AppStorage(PlaybackSettings.glassBarWidthKey) private var glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
     @AppStorage("live.background") private var liveBackground = false
 
     var body: some View {
