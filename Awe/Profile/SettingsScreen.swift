@@ -69,6 +69,7 @@ struct SettingsScreen: View {
                          + "\n开启「进入直播间后默认后台播放」后，进入直播间再回到主屏幕，直播音频会继续播放。")
                 }
                 danmaku
+                Section { NavigationLink("作品数据") { WorkStatisticsSettings().page(.grouped) } }
                 Section("存储") {
                     LabeledContent("缓存", value: cache.map { Int64($0).formatted(.byteCount(style: .file)) } ?? "–")
                     Button("清除缓存") {

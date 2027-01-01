@@ -430,6 +430,7 @@ private struct MoreMenu<Label: View>: View {
     @ViewBuilder var label: Label
     @Environment(AweClient.self) private var client
     @Environment(Router.self) private var router
+    @State private var workStats = false
 
     var body: some View {
         let clock = model.pool.clock, tools = PostTools(post: post, model: model, client: client, router: router)
@@ -448,12 +449,14 @@ private struct MoreMenu<Label: View>: View {
                         .pickerStyle(.menu)
                 }
             }
+            if post.live == nil { Button("作品数据", systemImage: "chart.bar") { workStats = true } }
             Button("保存到相册", systemImage: "square.and.arrow.down", action: tools.save)
             Button("不感兴趣", systemImage: "hand.thumbsdown", action: tools.dislike)
             Section { Button("设置", systemImage: "gearshape", action: openSettings) }
         } label: { label }
             .buttonStyle(.plain)
             .accessibilityLabel("更多")
+            .sheet(isPresented: $workStats) { WorkStatsScreen(post: post) }
     }
 }
 
