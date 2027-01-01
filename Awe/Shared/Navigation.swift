@@ -27,10 +27,13 @@ final class Paged<Item: Identifiable & Sendable> {
     @ObservationIgnored private var generation = 0
     private(set) var hasMore = true
     @ObservationIgnored let fetch: (String?) async throws -> Page<Item>
+    // 综合搜索可能暂时只有用户或关联词，但仍有下一页。
+    @ObservationIgnored private let allowsEmptyPages: Bool
 
     /// items：手上已经有的，先放上，往下划再接着拉
-    init(_ items: [Item] = [], fetch: @escaping (String?) async throws -> Page<Item>) {
+    init(_ items: [Item] = [], allowsEmptyPages: Bool = false, fetch: @escaping (String?) async throws -> Page<Item>) {
         self.fetch = fetch
+        self.allowsEmptyPages = allowsEmptyPages
         self.items = items
         hasLoaded = !items.isEmpty
         cursor = items.isEmpty ? nil : "more"
@@ -47,8 +50,9 @@ final class Paged<Item: Identifiable & Sendable> {
             // 同一批里也可能有重复的
             var seen = Set(items.map(\.id))
             items += p.items.filter { seen.insert($0.id).inserted }
+            let previousCursor = cursor
             cursor = p.next
-            hasMore = p.next != nil && !(p.items.isEmpty && hasLoaded)
+            hasMore = p.next != nil && (allowsEmptyPages ? p.next != previousCursor : !(p.items.isEmpty && hasLoaded))
             error = nil
             hasLoaded = true
         } catch is CancellationError {

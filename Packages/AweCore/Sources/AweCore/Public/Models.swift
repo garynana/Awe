@@ -234,6 +234,13 @@ public struct Page<Item: Sendable>: Sendable {
     }
 }
 
+/// 综合搜索的混合结果，作品有自己的分页游标。
+public struct GeneralSearchPage: Sendable {
+    public let posts: Page<Post>
+    public let users: [Author]
+    public let guide: [String]
+}
+
 /// 互动通知：赞、评论、@、新粉丝、系统
 public struct Notice: Identifiable, Hashable, Sendable {
     public enum Group: String, CaseIterable, Sendable {
