@@ -134,6 +134,20 @@ final class Router {
     }
     func back() { if !path.isEmpty { path.removeLast() } }
 
+    /// 回到前台时补拉还没拉下来的流：首次启动还没授权联网时可能失败，也可能卡在超时里；
+    /// 失败的重拉，还在转圈的重新开始，都不用用户手动点重试
+    func recoverFailedFeeds() async {
+        for s in Stream.allCases {
+            if s == .nearby, Locator.shared.city == nil { continue }
+            let m = model(s)
+            if case .failed = m.phase {
+                await m.reload()
+            } else if case .loading = m.phase, m.posts.isEmpty {
+                await m.restartIfEmpty()
+            }
+        }
+    }
+
     func say(_ text: String) {
         notice = text
         noticeTask?.cancel()
@@ -153,6 +167,7 @@ final class Router {
 struct RootView: View {
     @Environment(AweClient.self) private var client
     @Environment(Router.self) private var router
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var wall
     @AppStorage(Appearance.key) private var appearance = 0
 
@@ -184,6 +199,15 @@ struct RootView: View {
             router.live.reset()
             if router.stream == .live { Task { await router.live.loadIfNeeded() } }
             Task { await router.recommended.renew() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active else { return }
+            // 首次启动的联网权限弹窗关掉后会回到 active：把卡住的隐藏网页重开、失败的流补拉
+            client.resumeAfterForeground()
+            Task {
+                await router.recoverFailedFeeds()
+                await router.countNotices()
+            }
         }
         .onAppear { AweClient.logLaunch("root") }
         .task {
