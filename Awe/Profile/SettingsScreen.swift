@@ -12,6 +12,8 @@ struct SettingsScreen: View {
     @State private var guest = LiveGuest.shared
     @AppStorage(Appearance.key) private var appearance = 0
     @AppStorage("play.autonext") private var autoNext = false
+    @AppStorage(PlaybackSettings.glassBarWidthKey) private var glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
     @AppStorage("live.background") private var liveBackground = false
 
     var body: some View {
@@ -22,6 +24,29 @@ struct SettingsScreen: View {
                     NavigationLink("频道") { StreamSettings().page(.grouped) }
                     Toggle("自动连播", isOn: $autoNext).tint(.green)
                     Toggle("隐藏消息未读角标", isOn: Bindable(router).hidesBadge).tint(.green)
+                }
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("玻璃条宽度", value: "\(Int(glassBarWidth))")
+                        Slider(value: $glassBarWidth, in: PlaybackSettings.glassBarWidthRange, step: 4)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("玻璃条高度", value: "\(Int(glassBarHeight))")
+                        Slider(value: $glassBarHeight, in: PlaybackSettings.glassBarHeightRange, step: 2)
+                    }
+                    Capsule().fill(.white.opacity(0.18))
+                        .frame(width: min(CGFloat(glassBarWidth), 320), height: CGFloat(glassBarHeight))
+                        .overlay { Text("玻璃条").font(.footnote).foregroundStyle(.secondary) }
+                        .frame(maxWidth: .infinity)
+                    Button("恢复默认尺寸") {
+                        glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+                        glassBarHeight = PlaybackSettings.glassBarDefaultHeight
+                    }
+                    .disabled(glassBarWidth == PlaybackSettings.glassBarDefaultWidth && glassBarHeight == PlaybackSettings.glassBarDefaultHeight)
+                } header: {
+                    Text("玻璃条")
+                } footer: {
+                    Text("尺寸即时生效。清屏时宽度仍自动缩短，高度比普通态矮 10。")
                 }
                 Section {
                     Picker("推荐来源", selection: $source) {
