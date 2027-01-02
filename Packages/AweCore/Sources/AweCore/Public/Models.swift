@@ -39,6 +39,11 @@ public struct Post: Identifiable, Hashable, Sendable {
     let raw: DYAweme
     /// 互动标记所属的会话。磁盘缓存没有可靠的账号信息。
     public let sessionGeneration: Int?
+    public var seriesID: String? {
+        guard let id = raw.mixID, !id.isEmpty, id != "0" else { return nil }
+        return id
+    }
+    public var seriesTitle: String { raw.mixName?.isEmpty == false ? raw.mixName ?? "合集" : "合集" }
 
     init(_ raw: DYAweme, sessionGeneration: Int? = nil) {
         self.raw = raw
@@ -235,6 +240,13 @@ public struct Page<Item: Sendable>: Sendable {
         self.items = items
         next = more ? cursor : nil
     }
+}
+
+/// 综合搜索的混合结果，作品有自己的分页游标。
+public struct GeneralSearchPage: Sendable {
+    public let posts: Page<Post>
+    public let users: [Author]
+    public let guide: [String]
 }
 
 /// 互动通知：赞、评论、@、新粉丝、系统

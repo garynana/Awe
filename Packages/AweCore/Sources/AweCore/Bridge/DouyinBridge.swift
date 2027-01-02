@@ -334,6 +334,24 @@ enum DYError: LocalizedError {
     }
 }
 
+/// 隐藏签名页首屏加载失败后的自动重载策略。
+/// 首次启动时系统联网权限还没授权，加载会失败；授权后要自动重开，不能一直停在错误页上。
+enum DYPageRecovery {
+    /// 连续自动重试的上限；之后等回到前台或有新的调用时再试
+    static let maxAttempts = 20
+    /// 第 attempt 次重试（从 1 开始）前等多久：0.5、1、2 秒，之后每 2 秒一次。
+    /// 权限弹窗期间 App 可能处于 inactive，照样重试，授权后最多 2 秒内重新加载
+    static func retryDelay(attempt: Int) -> Double {
+        let step = min(max(attempt, 1), 3)
+        return 0.5 * Double(1 << (step - 1))
+    }
+    /// 自己重新加载引起的取消（-999）不算加载失败
+    static func isCancelled(_ error: Error) -> Bool {
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
+}
+
 // MARK: - 签名代理（隐藏网页）
 
 @MainActor
@@ -363,6 +381,7 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         w.navigationDelegate = self
         Self.attach(w)
         pageDead = false
+        pageLoadFailed = false
         ready = false
         markSignPending()
         w.load(URLRequest(url: startURL))
@@ -396,6 +415,11 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     }
     private var readyWaiters: [ReadyWait] = []
     private var pageFailCount = 0
+    /// 最近一次加载是否失败（权限弹窗期间网络不可用等），用于决定要不要自动重载
+    private var pageLoadFailed = false
+    /// 加载失败后自动重开签名页的任务与已连续重试次数
+    private var pageRetryTask: Task<Void, Never>?
+    private var pageRetryAttempt = 0
     /// 网页内容进程已被回收、还没重开
     private var pageDead = false
     private var revivedAt = Date.distantPast
@@ -445,6 +469,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
 
     /// 关掉这个签名页（仅游客数据仓的临时签名页用）
     func disposePage() {
+        cancelPageRetry()
+        pageLoadFailed = false
         guard let w = webIfLoaded else { return }
         w.navigationDelegate = nil
         w.stopLoading()
@@ -456,6 +482,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     }
 
     func reload() {
+        cancelPageRetry()
+        pageLoadFailed = false
         authorFollowStates = [:]
         // 登录态可能已换成别的账号：自己的 sec_uid 下次用到时重新读
         selfSecCache = nil
@@ -482,12 +510,17 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     // 仅在新文档实际替换旧页面时失效，取消导航不影响仍在使用的页面。
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         pageDead = false
+        pageLoadFailed = false
+        // 新文档开始提交：停掉还没触发的重载，但保留重试次数（加载成功由 didFinish 清零）
+        cancelPageRetry(resetAttempts: false)
         guard startURL.host == "www.douyin.com" else { return }
         ready = false
         markSignPending()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        pageLoadFailed = false
+        cancelPageRetry()
         let gen = signGen
         // 安全 SDK 在 load 之后还要初始化一小会儿
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -575,9 +608,10 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         + 'f' + (n(() => window.fetch) ? 1 : 0); })()
     """#
 
-    /// a1x1f1 = SDK 对象在、XHR 与 fetch 都已被接管
+    /// a1x1f1 = SDK 对象在、XHR 与 fetch 都已被接管。页面还没就绪时不去碰空白页，免得求值挂住
     func writeHookState() async -> String {
-        ((try? await web.evaluateJavaScript(Self.hookStateJS)) as? String) ?? "?"
+        guard ready, webIfLoaded != nil else { return "?" }
+        return ((try? await web.evaluateJavaScript(Self.hookStateJS)) as? String) ?? "?"
     }
 
     func writeHooksReady() async -> Bool { await writeHookState() == "a1x1f1" }
@@ -604,6 +638,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         if await waitWriteHooks(seconds: 2) { return true }
         for round in 1...3 {
             // 只重开签名页本身：不动直播页、不清关注缓存（reload() 会让界面以为换了账号）
+            cancelPageRetry()
+            pageLoadFailed = false
             ready = false
             markSignPending()
             openPage()
@@ -620,6 +656,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     /// 写请求被拒（403）后重开签名页一次，等挂钩装好再放行；原生登录的会话不经过签名页，直接放行。
     func rearmWritePage() async -> Bool {
         if await MainActor.run(body: { DYNativeTicket.hasTicket }) { return true }
+        cancelPageRetry()
+        pageLoadFailed = false
         pageDead = false
         ready = false
         markSignPending()
@@ -644,25 +682,60 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         notePageLoadFailed(error)
     }
 
-    /// 首屏在权限弹窗期间失败时不要把 `waitReady` 挂死。取消（自己 reload 引起的 -999）忽略。
+    /// 首屏在权限弹窗期间会加载失败（-1009 等）。取消（自己 reload 引起的 -999）忽略；
+    /// 其它失败安排自动重载，权限给了以后签名页能自己恢复，不会一直停在错误页上。
     private func notePageLoadFailed(_ error: Error) {
+        if DYPageRecovery.isCancelled(error) { return }
         let ns = error as NSError
-        if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled { return }
         DYLiveModel.log("DDPAGE fail code=\(ns.code) host=\(startURL.host ?? "")")
         guard !ready else { return }
         pageFailCount += 1
-        if pageFailCount >= 3 { releaseReadyWaiters() }
+        pageLoadFailed = true
+        schedulePageRetry()
     }
 
     /// 签名页还没就绪就再载一次。授权回到前台后调用，避免第一次加载失败后一直等不到 ready。
     func reloadIfStalled() {
+        liveContext?.reloadIfStalled()
+        cancelPageRetry()
         guard webIfLoaded != nil, !ready else { return }
+        reloadPageAfterFailure()
+        DYLiveModel.log("DDPAGE reload stalled host=\(startURL.host ?? "")")
+    }
+
+    /// 加载失败后按退避重新加载签名页；只在页面已创建时进行。
+    /// 权限弹窗期间 App 处于 inactive 也要继续重试，不然弹窗一关还得等 12 秒超时；
+    /// 退到后台就停，回到前台由 `reloadIfStalled()` 接上。
+    private func schedulePageRetry() {
+        guard webIfLoaded != nil, !ready, !pageDead, pageRetryTask == nil,
+              pageRetryAttempt < DYPageRecovery.maxAttempts,
+              UIApplication.shared.applicationState != .background else { return }
+        pageRetryAttempt += 1
+        let delay = DYPageRecovery.retryDelay(attempt: pageRetryAttempt)
+        pageRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.pageRetryTask = nil
+            guard self.webIfLoaded != nil, !self.ready,
+                  UIApplication.shared.applicationState != .background else { return }
+            self.reloadPageAfterFailure()
+            DYLiveModel.log("DDPAGE retry n=\(self.pageRetryAttempt) host=\(self.startURL.host ?? "")")
+        }
+    }
+
+    private func cancelPageRetry(resetAttempts: Bool = true) {
+        pageRetryTask?.cancel()
+        pageRetryTask = nil
+        if resetAttempts { pageRetryAttempt = 0 }
+    }
+
+    private func reloadPageAfterFailure() {
+        pageLoadFailed = false
         pageDead = false
         pageFailCount = 0
         ready = false
         markSignPending()
         openPage()
-        DYLiveModel.log("DDPAGE reload stalled host=\(startURL.host ?? "")")
     }
 
     /// 网页内容进程被系统回收（多见于 App 在后台时）：页面已空，但 ready / signReady 仍是旧值，
@@ -680,6 +753,8 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     @discardableResult
     private func revivePageIfDead() -> Bool {
         guard startURL.host != nil, pageDead || (ready && webIfLoaded?.url == nil) else { return false }
+        cancelPageRetry()
+        pageLoadFailed = false
         pageDead = false
         revivedAt = Date()
         ready = false
@@ -699,6 +774,11 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
     private func waitReady() async {
         if ready { return }
         _ = web
+        // 页面加载失败过（比如首次启动时联网权限尚未授权）：保证有正在进行的自动重载，别干等到超时
+        if pageLoadFailed, pageRetryTask == nil {
+            if pageRetryAttempt >= DYPageRecovery.maxAttempts { pageRetryAttempt = 0 }
+            schedulePageRetry()
+        }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             let wait = ReadyWait(cont)
             readyWaiters.append(wait)
@@ -708,6 +788,9 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
                 self.readyWaiters.removeAll { $0 === wait }
                 wait.finish()
                 DYLiveModel.log("DDPAGE wait-timeout host=\(self.startURL.host ?? "")")
+                // 等了 12 秒还没就绪、页面也没在加载：可能卡在失败状态或权限弹窗上，重开一次让下次调用能接上
+                if UIApplication.shared.applicationState != .background,
+                   self.webIfLoaded?.isLoading != true { self.reloadIfStalled() }
             }
         }
     }
@@ -738,7 +821,9 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         var lastErr: Error = DYError.notReady
         for attempt in 0..<attempts {
             let revived = revivePageIfDead()
-            if revived || attempt == 0 { await waitReady() }
+            if revived || attempt == 0 || !ready { await waitReady() }
+            // 页面还没就绪（加载失败、正在自动重载）：不在错误页上执行脚本，让调用方稍后重试
+            guard ready else { throw DYError.notReady }
             // 刚重开的页面等安全 SDK 接管后再发，否则请求不带签名
             if revived { await waitWriteHooks(seconds: 6) }
             do {
@@ -1353,7 +1438,10 @@ final class DouyinBridge: NSObject, ObservableObject, WKNavigationDelegate {
         music: (a.music && a.music.title) || '',
         musicURL: galleryMusic(a),
         musicID: (a.music && (a.music.id_str || (a.music.id != null ? String(a.music.id) : ''))) || null,
-        mixID: (a.mix_info && a.mix_info.mix_id) ? String(a.mix_info.mix_id) : null,
+        mixID: (() => {
+          const id = a.mix_info?.mix_id_str ?? a.mix_info?.mix_id;
+          return (typeof id === 'string' && /^[0-9]+$/.test(id) && id !== '0') || (Number.isSafeInteger(id) && id > 0) ? String(id) : null;
+        })(),
         mixName: (a.mix_info && a.mix_info.mix_name) || null,
         userDigged: a.user_digged ? 1 : 0,
         isCollect: (a.is_collect || a.is_collected || (a.collect_stat === 1)) ? 1 : 0,
