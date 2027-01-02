@@ -430,6 +430,9 @@ private struct MoreMenu<Label: View>: View {
     @ViewBuilder var label: Label
     @Environment(AweClient.self) private var client
     @Environment(Router.self) private var router
+    @AppStorage(DownloadResolver.enabledKey) private var resolverEnabled = false
+    @AppStorage(DownloadResolver.endpointKey) private var resolverTemplate = ""
+    @State private var showsResolver = false
 
     var body: some View {
         let clock = model.pool.clock, tools = PostTools(post: post, model: model, client: client, router: router)
@@ -449,11 +452,18 @@ private struct MoreMenu<Label: View>: View {
                 }
             }
             Button("保存到相册", systemImage: "square.and.arrow.down", action: tools.save)
+            if resolverEnabled, !post.isGallery, post.live == nil, DownloadResolver.validID(post.id),
+               DownloadResolver.Configuration(enabled: true, template: resolverTemplate).recipient != nil {
+                Button("第三方解析下载", systemImage: "arrow.down.circle", action: { showsResolver = true })
+            }
             Button("不感兴趣", systemImage: "hand.thumbsdown", action: tools.dislike)
             Section { Button("设置", systemImage: "gearshape", action: openSettings) }
         } label: { label }
             .buttonStyle(.plain)
             .accessibilityLabel("更多")
+            .sheet(isPresented: $showsResolver) {
+                DownloadResolverSheet(post: post, configuration: DownloadResolver.Configuration.current)
+            }
     }
 }
 
