@@ -741,7 +741,7 @@ private struct EpisodePanel: View {
     init(post: Post, play: @escaping (FeedModel) -> Void) {
         self.post = post
         self.play = play
-        _episodes = State(initialValue: Paged<Post> { cursor in
+        _episodes = State(initialValue: Paged<Post>(allowsEmptyPages: true) { cursor in
             try await AweClient.shared.episodes(of: post, cursor: cursor)
         })
     }
