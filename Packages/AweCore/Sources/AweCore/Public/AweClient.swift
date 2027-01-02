@@ -361,13 +361,32 @@ public final class AweClient {
 
     public func suggestions(_ text: String) async -> [String] { await bridge.suggest(text).map(\.word) }
 
+    /// 网页综合搜索：同一次请求返回作品、相关用户及相关搜索词。
+    public func searchGeneral(_ text: String, _ cursor: String?) async throws -> GeneralSearchPage {
+        try requireLogin()
+        let session = generation
+        return try await wrap {
+            let r = try await self.bridge.searchGeneral(text, offset: cursor ?? "0")
+            guard session == generation else { throw CancellationError() }
+            return GeneralSearchPage(posts: Page(r.items.map { Post($0, sessionGeneration: session) }, r.cursor, r.hasMore),
+                                     users: r.users.map { Author($0.author) }, guide: r.guide)
+        }
+    }
+
     public func searchPosts(_ text: String, _ cursor: String?) async throws -> Page<Post> {
-        try await page { try await bridge.search(text, offset: cursor ?? "0") }
+        try requireLogin()
+        let session = generation
+        let result = try await page { try await bridge.search(text, offset: cursor ?? "0") }
+        guard session == generation else { throw CancellationError() }
+        return result
     }
 
     public func searchUsers(_ text: String, _ cursor: String?) async throws -> Page<Author> {
-        try await wrap {
+        try requireLogin()
+        let session = generation
+        return try await wrap {
             let r = try await self.bridge.searchUsers(text, offset: cursor ?? "0")
+            guard session == generation else { throw CancellationError() }
             return Page(r.items.map { Author($0.author) }, r.cursor, r.hasMore)
         }
     }
