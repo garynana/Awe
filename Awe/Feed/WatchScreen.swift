@@ -46,6 +46,8 @@ struct WatchScreen: View {
     private static func isStrip(_ side: CGFloat) -> Bool { side > 40 && !Orientation.shared.isSlab }
     /// 清屏后双指放大可停住查看细节。
     @State private var isClean = false
+    @AppStorage(PlaybackSettings.glassBarWidthKey) private var glassBarWidth = PlaybackSettings.glassBarDefaultWidth
+    @AppStorage(PlaybackSettings.glassBarHeightKey) private var glassBarHeight = PlaybackSettings.glassBarDefaultHeight
     @State private var isZoomed = false
     /// 正横着划，在换流
     @State private var isSwiping = false
@@ -145,7 +147,7 @@ struct WatchScreen: View {
                     .animation(.smooth(duration: 0.25), value: post.id)
                     .animation(.smooth(duration: 0.2), value: scrub == nil)
                         // 竖屏视频两边空着的时候，玻璃条收在画面里面
-                        .frame(maxWidth: isWide ? docks ? Self.sideWidth : 340 : barWidth(media, in: box.width - strip), alignment: .leading)
+                        .frame(maxWidth: isWide ? docks ? Self.sideWidth : min(340, CGFloat(glassBarWidth)) : barWidth(media, in: box.width - strip), alignment: .leading)
                         .padding(.horizontal, 12)
                         // 系统栏在左边时，面板要让开它；胶囊矮，碰不到
                         .padding(.leading, docks ? safe.leading : 0)
@@ -165,7 +167,7 @@ struct WatchScreen: View {
                         .padding(.leading, docks ? Self.sideWidth + 12 + safe.leading : 0)
                         .padding(.trailing, fold == nil ? safe.trailing : side)
                         // 当书拿时底下还有进度条，让到它上面
-                        .padding(.bottom, below > 40 ? below + 12 : docks ? Self.barBottom(safe) : Self.barBottom(safe) + 56)
+                        .padding(.bottom, below > 40 ? below + 12 : docks ? Self.barBottom(safe) : Self.barBottom(safe) + CGFloat(glassBarHeight) + 2)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
                         .transition(.opacity)
@@ -241,13 +243,13 @@ struct WatchScreen: View {
               if !hasStrip, !isClean, !theater {
                   // 胶囊旁边放得下就和它齐平，放不下就在它上面；桌面那样立着时在上半屏的画面角上
                   let isBeside = (width - 460) / 2 > CornerButtons.size.width + 24
-                  let bottom = fold.map { $0.first.maxY - 20 } ?? full - Self.barBottom(safe) - (isBeside ? 0 : 54 + 12)
+                  let bottom = fold.map { $0.first.maxY - 20 } ?? full - Self.barBottom(safe) - (isBeside ? 0 : CGFloat(glassBarHeight) + 12)
                   CornerButtons(press: press, isOpen: isToolsUp, title: isMain ? "消息" : "返回", symbol: isMain ? "bubble" : "chevron.backward",
                                 badge: isMain ? router.allUnread : 0, isShown: sheetHeight <= 40 && !writes && scrub == nil) { isMain ? router.open(.messages) : router.back() }
                       .position(x: width - (isBeside ? 20 : 12) - CornerButtons.size.width / 2, y: bottom - CornerButtons.size.height / 2)
               }
               WatchTools(model: model, isMain: isMain, press: press, namesOnRight: press.center.x < width / 2,
-                         room: hasStrip ? full - press.center.y - (isWide ? 0 : Self.barBottom(safe) + 54 - 10) : press.center.y, opensUp: !hasStrip, isOpen: $showsTools) { up in
+                         room: hasStrip ? full - press.center.y - (isWide ? 0 : Self.barBottom(safe) + CGFloat(glassBarHeight) - 10) : press.center.y, opensUp: !hasStrip, isOpen: $showsTools) { up in
                   isToolsUp = up
                   // 从底下长上来的面板会盖住工具条；停在旁边的不碍事
                   if up, !isWide { showsPanel = false }
@@ -435,7 +437,7 @@ struct WatchScreen: View {
     /// 宽屏上的胶囊和评论面板是同一块玻璃：点一下从原地往上长，收起来又缩回胶囊。
     /// 里面的东西贴着上沿走，头像和名字从胶囊里一路升到面板顶上
     private func dock(_ post: Post, isOpen: Bool, height: CGFloat) -> some View {
-        let width: CGFloat = isOpen ? Self.sideWidth : clean?.width(post) ?? 340, shape = RoundedRectangle(cornerRadius: isOpen ? 32 : 27, style: .continuous)
+        let width: CGFloat = isOpen ? Self.sideWidth : clean?.width(post) ?? min(340, CGFloat(glassBarWidth)), shape = RoundedRectangle(cornerRadius: isOpen ? 32 : CGFloat(glassBarHeight) / 2, style: .continuous)
         return ZStack(alignment: .topLeading) {
             if isOpen {
                 // 一开始就按最终大小排好，长的过程里不重排
@@ -449,7 +451,7 @@ struct WatchScreen: View {
                     .transition(.opacity)
             }
         }
-        .frame(width: width, height: isOpen ? height : isClean ? 44 : 54, alignment: .topLeading)
+        .frame(width: width, height: isOpen ? height : isClean ? max(CGFloat(glassBarHeight) - 10, 36) : CGFloat(glassBarHeight), alignment: .topLeading)
         .clipShape(shape)
         .glassEffect(.regular.tint(.black.opacity(isOpen ? 0.28 : 0)), in: shape)
     }
@@ -490,7 +492,9 @@ struct WatchScreen: View {
 
     /// 画面差不多和屏幕一样宽时，左右边跟画面对齐；画面窄就收在它里面
     private func barWidth(_ media: CGFloat, in stage: CGFloat) -> CGFloat {
-        media > stage - 60 ? 460 : min(max(media - 24, 300), 460)
+        // 用户调的宽度是上限，画面窄时仍收在画面里面
+        let base: CGFloat = media > stage - 60 ? 460 : min(max(media - 24, 300), 460)
+        return min(base, CGFloat(glassBarWidth))
     }
 
     // MARK: 轮盘

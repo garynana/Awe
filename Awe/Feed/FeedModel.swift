@@ -32,6 +32,10 @@ final class FeedModel: Hashable {
         pageTask?.cancel()
         pageTask = nil
     }
+    /// 首次启动联网权限还没给时首屏会失败；授权后自动重试，不用用户手动点重试
+    private static let retryDelays: [Double] = [0.5, 1, 2, 4, 8, 15]
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    @ObservationIgnored private var retryCount = 0
     /// 没看完的留到下次启动接着看
     @ObservationIgnored private var resumes = false
     /// 界面要刷新列表时调用（重新拉取 / 插入 / 删除）
@@ -142,13 +146,20 @@ final class FeedModel: Hashable {
 
     func reload() async {
         guard !loading else { return }
+        cancelRetry()
+        await performReload(showsLoading: true)
+    }
+
+    private func performReload(showsLoading: Bool) async {
+        guard !loading else { return }
         let mine = epoch
         loading = true
         defer { if mine == epoch { loading = false } }
-        if posts.isEmpty { phase = .loading }
+        if posts.isEmpty, showsLoading { phase = .loading }
         do {
             let r = try await fetch(nil)
             guard mine == epoch else { return }
+            cancelRetry()
             pool.stop()
             // 同一批里也会有重复的
             var seen = Set<String>()
@@ -162,13 +173,60 @@ final class FeedModel: Hashable {
         } catch is CancellationError {
         } catch {
             guard mine == epoch else { return }
-            if case AweError.needsLogin = error { phase = .needsLogin }
-            else if posts.isEmpty { phase = .failed(error.localizedDescription) }
+            if case AweError.needsLogin = error {
+                cancelRetry()
+                phase = .needsLogin
+            } else if posts.isEmpty {
+                phase = .failed(error.localizedDescription)
+                scheduleRetry()
+            }
         }
+    }
+
+    /// 失败后按退避自动再拉；授权联网或网络恢复后首屏自己出来
+    private func scheduleRetry() {
+        guard posts.isEmpty, retryCount < Self.retryDelays.count else { return }
+        let delay = Self.retryDelays[retryCount]
+        retryCount += 1
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            await self.autoReload()
+        }
+    }
+
+    private func autoReload() async {
+        guard posts.isEmpty, !loading else { return }
+        guard case .failed = phase else { return }
+        await performReload(showsLoading: false)
+    }
+
+    private func cancelRetry() {
+        retryTask?.cancel()
+        retryTask = nil
+        retryCount = 0
+    }
+
+    /// 回到前台时首屏还没下来就重新开始：丢掉卡在权限失败上的旧请求，立刻用可用的网络再拉一次
+    func restartIfEmpty() async {
+        guard posts.isEmpty else { return }
+        switch phase {
+        case .loading, .failed: break
+        default: return
+        }
+        cancelRetry()
+        // epoch 前进让旧请求的结果作废，也不会在旧请求结束时误清 loading
+        invalidatePage()
+        loading = false
+        phase = .loading
+        await performReload(showsLoading: true)
     }
 
     /// 换了账号：正在看的这条照常放，后面的换成新账号的推荐
     func renew() async {
+        cancelRetry()
         invalidatePage()
         loading = false
         // 换号后留着的这条，评论互动态按旧账号缓存着，清掉让重开时按新账号重拉
@@ -187,6 +245,7 @@ final class FeedModel: Hashable {
     }
 
     func reset() {
+        cancelRetry()
         invalidatePage()
         loading = false
         pool.stop()

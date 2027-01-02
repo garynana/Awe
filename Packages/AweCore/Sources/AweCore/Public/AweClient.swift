@@ -110,6 +110,15 @@ public final class AweClient {
     /// 主页和搜索只有网页接口能用，第一次要现开一个隐藏网页。快要用到时先开好；只看视频不会开
     public func warmUp() { _ = bridge.web }
 
+    /// 回到前台时补一次：首次启动联网权限弹窗期间没加载出来的隐藏网页重新加载；
+    /// 卡在权限失败上的游客登记丢掉重来；登录资料没拿到就再拉一次
+    public func resumeAfterForeground() {
+        DYGuest.reset()
+        bridge.reloadIfStalled()
+        DYLiveGuestRuntime.shared.reloadIfStalled()
+        if session == .signedIn, me == nil { Task { await loadMe() } }
+    }
+
     public nonisolated static func log(_ s: @autoclosure () -> String) { DYLiveModel.log(s()) }
 
     /// 从进程启动到现在的毫秒数，写进调试日志
